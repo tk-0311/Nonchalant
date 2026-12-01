@@ -1,0 +1,834 @@
+import { createHash, randomUUID } from "node:crypto";
+import type {
+  CaptionFlavor,
+  CaptionPlan,
+  CaptionPlanStep,
+  CaptionPlanTask,
+  CaptionRepository,
+  ImageSource,
+  RegistryModel,
+  RegistryProvider,
+  SupabaseUser,
+} from "./contracts.js";
+
+export type {
+  CaptionPlan,
+  CaptionPlanStep,
+  CaptionPlanTask,
+  CaptionPersistenceTask,
+  RegistryModel,
+  RegistryProvider,
+  SupabaseUser,
+} from "./contracts.js";
+
+type Query = Record<string, string | number | boolean | null | undefined>;
+interface RequestOptions {
+  method?: string;
+  query?: Query;
+  body?: unknown;
+  prefer?: string;
+}
+interface RepositoryOptions {
+  url: string;
+  publishableKey: string;
+  fetchImpl?: typeof fetch;
+}
+interface IdRow {
+  id: number;
+}
+interface ImageMappingRow extends IdRow {
+  image_id: string;
+}
+interface SavedImage extends ImageSource {
+  id: string;
+}
+interface MixRow extends IdRow {
+  humor_flavor_id: number;
+  caption_count: number;
+}
+interface SlugRow extends IdRow {
+  slug: string;
+}
+interface FlavorStepRow extends IdRow {
+  humor_flavor_id: number;
+  humor_flavor_step_type_id: number;
+  llm_input_type_id: number;
+  llm_output_type_id: number;
+  llm_model_id: number;
+  llm_system_prompt: string | null;
+  llm_user_prompt: string | null;
+  llm_temperature: number | null;
+  order_by: number;
+  is_hidden: boolean;
+}
+interface SavedCaptionRow {
+  id: string;
+  image_id: string;
+  humor_flavor_id: number;
+  content: string;
+  created_by_user_id: string;
+}
+interface CaptionInsert extends SavedCaptionRow {
+  modified_by_user_id: string;
+  is_public: boolean;
+  metadata: { nonchalant: { jobId: string; taskId: string; index: number } };
+}
+interface StudyCaptionMapping extends IdRow {
+  caption_id: string;
+}
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PAGE_SIZE = 500;
+const MAX_ROWS = 10000;
+const PROVIDER_FIELDS = "id,name";
+const MODEL_FIELDS =
+  "id,name,provider_model_id,llm_provider_id,is_temperature_supported";
+const IMAGE_FIELDS =
+  "id,url,image_description,additional_context,celebrity_recognition";
+const TEXT_INPUTS = new Set([
+  "text",
+  "string",
+  "text-only",
+  "plain-text",
+  "previous",
+  "previous-output",
+  "previous-step-output",
+  "llm-response",
+]);
+const IMAGE_INPUTS = new Set([
+  "image",
+  "image-url",
+  "image-and-text",
+  "text-and-image",
+  "image-text",
+  "text-image",
+  "image-with-text",
+  "text-with-image",
+  "multimodal",
+  "vision",
+]);
+const TEXT_OUTPUTS = new Set([
+  "text",
+  "string",
+  "plain-text",
+  "text-only",
+  "json",
+  "json-array",
+  "json-object",
+  "captions",
+  "caption",
+  "caption-list",
+  "string-array",
+  "array",
+]);
+const PROMPT_STEPS = new Set([
+  "llm",
+  "prompt",
+  "general",
+  "generate",
+  "generation",
+  "generate-text",
+  "text-generation",
+  "llm-prompt",
+  "llm-response",
+  "caption",
+  "captions",
+  "generate-captions",
+  "caption-generation",
+  "image-description",
+  "describe-image",
+  "vision",
+]);
+
+export class RepositoryError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "RepositoryError";
+    this.status = status;
+  }
+}
+
+function positiveId(value: unknown, label: string): number {
+  if (
+    (typeof value !== "number" && typeof value !== "string") ||
+    !/^\d+$/.test(String(value))
+  )
+    throw new RepositoryError(`Use a valid ${label}.`);
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0)
+    throw new RepositoryError(`Use a valid ${label}.`);
+  return id;
+}
+
+function uuid(value: unknown, label: string): string {
+  if (typeof value !== "string" || !UUID.test(value))
+    throw new RepositoryError(`Use a valid ${label}.`);
+  return value.toLowerCase();
+}
+
+function slug(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-");
+}
+function one<T>(rows: readonly T[], description: string): T {
+  if (rows.length !== 1 || rows[0] === undefined)
+    throw new RepositoryError(
+      `${description} was not found or is not accessible to your account.`,
+      404,
+    );
+  return rows[0];
+}
+
+function stableCaptionId(
+  project: string,
+  userId: string,
+  jobId: string,
+  taskId: string,
+  index: number,
+): string {
+  const bytes = createHash("sha256")
+    .update(
+      JSON.stringify([
+        "nonchalant-caption-v1",
+        project,
+        userId,
+        jobId,
+        taskId,
+        index,
+      ]),
+    )
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6] & 15) | 80;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export class SupabaseRepository implements CaptionRepository {
+  readonly url: string;
+  readonly publishableKey: string;
+  readonly fetch: typeof fetch;
+  constructor({ url, publishableKey, fetchImpl = fetch }: RepositoryOptions) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new RepositoryError("Configure a valid Supabase project URL.", 503);
+    }
+    if (
+      (parsed.protocol !== "https:" &&
+        !(
+          parsed.protocol === "http:" &&
+          ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)
+        )) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash
+    )
+      throw new RepositoryError(
+        "Configure an HTTPS Supabase project origin.",
+        503,
+      );
+    const key = String(publishableKey ?? "").trim();
+    if (!key.startsWith("sb_publishable_")) {
+      let role: unknown;
+      try {
+        role = record(
+          JSON.parse(
+            Buffer.from(key.split(".")[1], "base64url").toString(),
+          ) as unknown,
+        )?.role;
+      } catch {
+        /* Rejected below. */
+      }
+      if (role !== "anon")
+        throw new RepositoryError(
+          "Configure a public Supabase publishable or anon key. Privileged keys are not supported.",
+          503,
+        );
+    }
+    this.url = parsed.origin;
+    this.publishableKey = key;
+    this.fetch = fetchImpl;
+  }
+
+  async request(
+    token: string,
+    path: string,
+    { method = "GET", query = {}, body, prefer }: RequestOptions = {},
+  ): Promise<unknown> {
+    if (
+      typeof token !== "string" ||
+      !token ||
+      token.length > 16384 ||
+      /\s/.test(token)
+    )
+      throw new RepositoryError("Sign in before using Nonchalant.", 401);
+    const url = new URL(path, this.url);
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    let response: Response;
+    try {
+      response = await this.fetch(url, {
+        method,
+        headers: {
+          apikey: this.publishableKey,
+          Authorization: `Bearer ${token}`,
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(prefer ? { Prefer: prefer } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: "error",
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch {
+      throw new RepositoryError(
+        "The Supabase project could not be reached. Please try again.",
+        503,
+      );
+    }
+    if (!response.ok) {
+      // Do not echo upstream bodies, which can contain user data or SQL details.
+      if (response.status === 401)
+        throw new RepositoryError(
+          "Your session has expired. Sign in again and retry.",
+          401,
+        );
+      if (response.status === 403)
+        throw new RepositoryError(
+          "Your account does not have permission for this registry operation.",
+          403,
+        );
+      if (response.status === 404 || response.status === 406)
+        throw new RepositoryError(
+          "The required Chucklesome database tables or records are unavailable. Check this project’s schema and permissions.",
+          503,
+        );
+      throw new RepositoryError(
+        `The Chucklesome database rejected ${method === "GET" ? "a read" : "a save"} (${response.status}). Check its schema and signed-in user permissions.`,
+        502,
+      );
+    }
+    if (response.status === 204) return null;
+    const text = await response.text();
+    if (!text) return null;
+    if (text.length > 8 * 1024 * 1024)
+      throw new RepositoryError(
+        "The database response exceeded the supported size.",
+        502,
+      );
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new RepositoryError(
+        "The database returned an invalid response.",
+        502,
+      );
+    }
+  }
+
+  async rows<Row extends object = Record<string, unknown>>(
+    token: string,
+    table: string,
+    query: Query = {},
+    { maxRows = MAX_ROWS }: { maxRows?: number } = {},
+  ): Promise<Row[]> {
+    const result: Row[] = [];
+    for (let offset = 0; offset <= maxRows; offset += PAGE_SIZE) {
+      const page = await this.request(token, `/rest/v1/${table}`, {
+        query: {
+          select: "*",
+          order: "id.asc",
+          ...query,
+          offset,
+          limit: Math.min(PAGE_SIZE, maxRows + 1 - offset),
+        },
+      });
+      if (!Array.isArray(page))
+        throw new RepositoryError(`The ${table} response was invalid.`, 502);
+      result.push(...(page as Row[]));
+      if (result.length > maxRows)
+        throw new RepositoryError(
+          `This request contains too many ${table} records. Split it into smaller jobs.`,
+          413,
+        );
+      if (page.length < Math.min(PAGE_SIZE, maxRows + 1 - offset))
+        return result;
+    }
+    return result;
+  }
+
+  async verifyUser(token: string): Promise<SupabaseUser> {
+    const user = record(await this.request(token, "/auth/v1/user"));
+    if (
+      !user ||
+      typeof user.id !== "string" ||
+      !UUID.test(user.id) ||
+      user.is_anonymous === true
+    )
+      throw new RepositoryError(
+        "Sign in with a registered Supabase account.",
+        401,
+      );
+    return {
+      id: user.id.toLowerCase(),
+      email: typeof user.email === "string" ? user.email : null,
+    };
+  }
+
+  listProviders(token: string): Promise<RegistryProvider[]> {
+    return this.rows<RegistryProvider>(token, "llm_providers", {
+      select: PROVIDER_FIELDS,
+    });
+  }
+  listModels(token: string): Promise<RegistryModel[]> {
+    return this.rows<RegistryModel>(token, "llm_models", {
+      select: MODEL_FIELDS,
+    });
+  }
+  async getModel(token: string, id: number | string): Promise<RegistryModel> {
+    return one(
+      await this.rows<RegistryModel>(
+        token,
+        "llm_models",
+        { select: MODEL_FIELDS, id: `eq.${positiveId(id, "model ID")}` },
+        { maxRows: 1 },
+      ),
+      "The model",
+    );
+  }
+
+  async planCaptionJob(
+    token: string,
+    userId: string,
+    value: unknown,
+  ): Promise<CaptionPlan> {
+    const request = record(value);
+    uuid(userId, "user ID");
+    if (
+      !request ||
+      typeof request !== "object" ||
+      Array.isArray(request) ||
+      Object.keys(request).some(
+        (key) =>
+          ![
+            "studyId",
+            "imageId",
+            "studyImageSetId",
+            "humorFlavorSlug",
+          ].includes(key),
+      )
+    )
+      throw new RepositoryError(
+        "Use a study and either one image ID or an image set.",
+      );
+    const studyId = positiveId(request.studyId, "study ID");
+    if (
+      (request.imageId !== undefined) ===
+      (request.studyImageSetId !== undefined)
+    )
+      throw new RepositoryError(
+        "Choose one image ID or one image set, not both.",
+      );
+    one(
+      await this.rows<IdRow>(
+        token,
+        "studies",
+        { select: "id", id: `eq.${studyId}` },
+        { maxRows: 1 },
+      ),
+      "The study",
+    );
+    let imageIds: string[];
+    if (request.imageId !== undefined)
+      imageIds = [uuid(request.imageId, "image ID")];
+    else {
+      const setId = positiveId(request.studyImageSetId, "image set ID");
+      one(
+        await this.rows<IdRow>(
+          token,
+          "study_image_sets",
+          { select: "id", id: `eq.${setId}` },
+          { maxRows: 1 },
+        ),
+        "The image set",
+      );
+      const mappings = await this.rows<ImageMappingRow>(
+        token,
+        "study_image_set_image_mappings",
+        { select: "id,image_id", study_image_set_id: `eq.${setId}` },
+        { maxRows: 100 },
+      );
+      imageIds = [
+        ...new Set(
+          mappings.map((mapping) => uuid(mapping.image_id, "saved image ID")),
+        ),
+      ];
+    }
+    if (!imageIds.length)
+      throw new RepositoryError("The selected image set has no images.");
+    const images = await this.rows<SavedImage>(
+      token,
+      "images",
+      { select: IMAGE_FIELDS, id: `in.(${imageIds.join(",")})` },
+      { maxRows: 100 },
+    );
+    const imageMap = new Map(images.map((image) => [image.id, image]));
+    if (imageIds.some((id) => !imageMap.has(id)))
+      throw new RepositoryError(
+        "An image is unavailable or not accessible to your account.",
+        404,
+      );
+
+    const explicitFlavor = request.humorFlavorSlug !== undefined;
+    const flavorSlug = String(request.humorFlavorSlug ?? "").trim();
+    if (
+      explicitFlavor &&
+      (!flavorSlug || flavorSlug.length > 200 || /[\x00-\x1f]/.test(flavorSlug))
+    )
+      throw new RepositoryError("Choose a valid humor flavor slug.");
+    const mix = await this.rows<MixRow>(
+      token,
+      "humor_flavor_mix",
+      { select: "id,humor_flavor_id,caption_count" },
+      { maxRows: 100 },
+    );
+    const counts = new Map<number, number>();
+    for (const item of mix) {
+      const id = positiveId(item.humor_flavor_id, "saved humor flavor ID");
+      const count = Number(item.caption_count);
+      if (!Number.isSafeInteger(count) || count < 0 || count > 50)
+        throw new RepositoryError(
+          "The humor mix contains an unsupported caption count.",
+          422,
+        );
+      if (count) counts.set(id, (counts.get(id) ?? 0) + count);
+    }
+    let flavors: CaptionFlavor[];
+    if (explicitFlavor)
+      flavors = [
+        one(
+          await this.rows<CaptionFlavor>(
+            token,
+            "humor_flavors",
+            { select: "id,slug", slug: `eq.${flavorSlug}` },
+            { maxRows: 1 },
+          ),
+          "The humor flavor",
+        ),
+      ];
+    else {
+      if (!counts.size)
+        throw new RepositoryError(
+          "Configure a humor mix or select an explicit humor flavor before generating captions.",
+          422,
+        );
+      flavors = await this.rows<CaptionFlavor>(
+        token,
+        "humor_flavors",
+        { select: "id,slug", id: `in.(${[...counts.keys()].join(",")})` },
+        { maxRows: 20 },
+      );
+      if (flavors.length !== counts.size)
+        throw new RepositoryError(
+          "A flavor in the humor mix is unavailable or not accessible.",
+          422,
+        );
+    }
+    if (imageIds.length * flavors.length > 200)
+      throw new RepositoryError(
+        "A caption job supports at most 200 image/flavor tasks. Split this job.",
+        413,
+      );
+    const [models, stepRows, inputRows, outputRows, typeRows] =
+      await Promise.all([
+        this.listModels(token),
+        this.rows<FlavorStepRow>(
+          token,
+          "humor_flavor_steps",
+          {
+            select:
+              "id,humor_flavor_id,humor_flavor_step_type_id,llm_input_type_id,llm_output_type_id,llm_model_id,llm_system_prompt,llm_user_prompt,llm_temperature,order_by,is_hidden",
+            humor_flavor_id: `in.(${flavors.map((flavor) => flavor.id).join(",")})`,
+            order: "order_by.asc,id.asc",
+          },
+          { maxRows: 400 },
+        ),
+        this.rows<SlugRow>(
+          token,
+          "llm_input_types",
+          { select: "id,slug" },
+          { maxRows: 100 },
+        ),
+        this.rows<SlugRow>(
+          token,
+          "llm_output_types",
+          { select: "id,slug" },
+          { maxRows: 100 },
+        ),
+        this.rows<SlugRow>(
+          token,
+          "humor_flavor_step_types",
+          { select: "id,slug" },
+          { maxRows: 100 },
+        ),
+      ]);
+    const modelMap = new Map(models.map((model) => [model.id, model]));
+    const inputMap = new Map(
+      inputRows.map((item) => [item.id, slug(item.slug)]),
+    );
+    const outputMap = new Map(
+      outputRows.map((item) => [item.id, slug(item.slug)]),
+    );
+    const typeMap = new Map(typeRows.map((item) => [item.id, slug(item.slug)]));
+    const stepsByFlavor = new Map<number, CaptionPlanStep[]>();
+    for (const flavor of flavors) {
+      const rows = stepRows.filter(
+        (step) => step.humor_flavor_id === flavor.id,
+      );
+      if (!rows.length || rows.length > 20)
+        throw new RepositoryError(
+          `Flavor ${flavor.slug} needs between 1 and 20 supported prompt steps.`,
+          422,
+        );
+      const steps = rows.map((step) => {
+        const inputType = inputMap.get(step.llm_input_type_id);
+        const outputType = outputMap.get(step.llm_output_type_id);
+        const stepType = typeMap.get(step.humor_flavor_step_type_id);
+        if (
+          inputType === undefined ||
+          (!TEXT_INPUTS.has(inputType) && !IMAGE_INPUTS.has(inputType))
+        )
+          throw new RepositoryError(
+            `Unsupported input type '${inputType ?? "missing"}' in flavor ${flavor.slug}. Use a text or image-and-text input.`,
+            422,
+          );
+        if (outputType === undefined || !TEXT_OUTPUTS.has(outputType))
+          throw new RepositoryError(
+            `Unsupported output type '${outputType ?? "missing"}' in flavor ${flavor.slug}. This backend supports text and JSON output.`,
+            422,
+          );
+        if (stepType === undefined || !PROMPT_STEPS.has(stepType))
+          throw new RepositoryError(
+            `Unsupported step type '${stepType ?? "missing"}' in flavor ${flavor.slug}. This backend runs prompt-based LLM steps.`,
+            422,
+          );
+        const model = modelMap.get(step.llm_model_id);
+        if (!model || !String(model.provider_model_id ?? "").trim())
+          throw new RepositoryError(
+            `A model in flavor ${flavor.slug} is unavailable.`,
+            422,
+          );
+        const systemPrompt = step.llm_system_prompt ?? "";
+        const userPrompt = step.llm_user_prompt ?? "";
+        if (
+          typeof systemPrompt !== "string" ||
+          typeof userPrompt !== "string" ||
+          !`${systemPrompt}${userPrompt}`.trim() ||
+          systemPrompt.length + userPrompt.length > 64000
+        )
+          throw new RepositoryError(
+            `A prompt in flavor ${flavor.slug} is empty or exceeds 64,000 characters.`,
+            422,
+          );
+        const temperature = model.is_temperature_supported
+          ? step.llm_temperature
+          : null;
+        if (
+          temperature !== null &&
+          (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)
+        )
+          throw new RepositoryError(
+            `A temperature in flavor ${flavor.slug} is invalid.`,
+            422,
+          );
+        return {
+          id: step.id,
+          model,
+          systemPrompt,
+          userPrompt,
+          temperature,
+          includeImage: IMAGE_INPUTS.has(inputType),
+          outputType,
+          stepType,
+        };
+      });
+      stepsByFlavor.set(flavor.id, steps);
+    }
+    const tasks: CaptionPlanTask[] = imageIds.flatMap((imageId) =>
+      flavors.map((flavor) => {
+        const captionCount = counts.get(flavor.id) ?? 1;
+        if (captionCount > 50)
+          throw new RepositoryError(
+            `Flavor ${flavor.slug} requests too many captions.`,
+            422,
+          );
+        const image = imageMap.get(imageId);
+        const steps = stepsByFlavor.get(flavor.id);
+        if (!image || !steps)
+          throw new RepositoryError(
+            "A planned image or flavor is unavailable.",
+            422,
+          );
+        return {
+          id: randomUUID(),
+          studyId,
+          imageId,
+          flavor,
+          captionCount,
+          image,
+          steps,
+        };
+      }),
+    );
+    return { kind: "caption", studyId, imageIds, tasks };
+  }
+
+  async saveCaptionResults(
+    token: string,
+    userId: string,
+    task: unknown,
+    strings: unknown,
+    { jobId }: { jobId: string },
+  ): Promise<string[]> {
+    const taskValue = record(task);
+    const flavor = record(taskValue?.flavor);
+    const values: unknown[] = Array.isArray(strings) ? strings : [];
+    userId = uuid(userId, "user ID");
+    jobId = uuid(jobId, "job ID");
+    const taskId = uuid(taskValue?.id, "task ID");
+    const imageId = uuid(taskValue?.imageId, "image ID");
+    const studyId = positiveId(taskValue?.studyId, "study ID");
+    const flavorId = positiveId(flavor?.id, "humor flavor ID");
+    if (
+      !Array.isArray(strings) ||
+      !values.length ||
+      values.length > 50 ||
+      values.some(
+        (value) =>
+          typeof value !== "string" || !value.trim() || value.length > 10000,
+      )
+    )
+      throw new RepositoryError("The generated caption list is invalid.", 422);
+    const audit = { created_by_user_id: userId, modified_by_user_id: userId };
+    const captions: CaptionInsert[] = (values as string[]).map(
+      (content, index) => ({
+        id: stableCaptionId(this.url, userId, jobId, taskId, index),
+        image_id: imageId,
+        humor_flavor_id: flavorId,
+        content: content.trim(),
+        is_public: false,
+        ...audit,
+        metadata: { nonchalant: { jobId, taskId, index } },
+      }),
+    );
+    const ids = captions.map((caption) => caption.id);
+    const query = {
+      select: "id,image_id,humor_flavor_id,content,created_by_user_id",
+      id: `in.(${ids.join(",")})`,
+    };
+    const existing = await this.rows<SavedCaptionRow>(
+      token,
+      "captions",
+      query,
+      { maxRows: 50 },
+    );
+    const expected = new Map(captions.map((caption) => [caption.id, caption]));
+    const matches = (
+      actual: SavedCaptionRow | undefined,
+      caption: CaptionInsert | undefined,
+    ): boolean =>
+      Boolean(
+        actual &&
+          caption &&
+          actual.image_id === imageId &&
+          actual.humor_flavor_id === flavorId &&
+          actual.created_by_user_id === userId &&
+          actual.content === caption.content,
+      );
+    if (
+      existing.some(
+        (actual) =>
+          !expected.has(actual.id) || !matches(actual, expected.get(actual.id)),
+      )
+    )
+      throw new RepositoryError(
+        "A saved caption is unavailable or changed. Existing records were not overwritten; review the job before retrying.",
+        409,
+      );
+    const present = new Set(existing.map((caption) => caption.id));
+    const missing = captions.filter((caption) => !present.has(caption.id));
+    if (missing.length)
+      await this.request(token, "/rest/v1/captions", {
+        method: "POST",
+        query: { on_conflict: "id" },
+        prefer: "resolution=ignore-duplicates,return=minimal",
+        body: missing,
+      });
+    const saved = await this.rows<SavedCaptionRow>(token, "captions", query, {
+      maxRows: 50,
+    });
+    const byId = new Map(saved.map((caption) => [caption.id, caption]));
+    for (const caption of captions) {
+      const actual = byId.get(caption.id);
+      if (!matches(actual, caption))
+        throw new RepositoryError(
+          "A saved caption is unavailable or changed. Existing records were not overwritten; review the job before retrying.",
+          409,
+        );
+    }
+    // Serialize saves for a task at the job-store layer. No unverified unique
+    // constraint on (study_id, caption_id) is assumed by this adapter.
+    const mappingQuery = {
+      select: "id,caption_id",
+      study_id: `eq.${studyId}`,
+      caption_id: `in.(${ids.join(",")})`,
+    };
+    const mappings = await this.rows<StudyCaptionMapping>(
+      token,
+      "study_caption_mappings",
+      mappingQuery,
+      { maxRows: 100 },
+    );
+    const mapped = new Set(mappings.map((mapping) => mapping.caption_id));
+    const toMap = ids
+      .filter((id) => !mapped.has(id))
+      .map((captionId) => ({
+        study_id: studyId,
+        caption_id: captionId,
+        ...audit,
+      }));
+    if (toMap.length)
+      await this.request(token, "/rest/v1/study_caption_mappings", {
+        method: "POST",
+        prefer: "return=minimal",
+        body: toMap,
+      });
+    const confirmed = await this.rows<StudyCaptionMapping>(
+      token,
+      "study_caption_mappings",
+      mappingQuery,
+      { maxRows: 100 },
+    );
+    const confirmedIds = new Set(
+      confirmed.map((mapping) => mapping.caption_id),
+    );
+    if (ids.some((id) => !confirmedIds.has(id)))
+      throw new RepositoryError(
+        "Captions were saved, but their study links could not be confirmed. Retry this task to finish linking them.",
+        502,
+      );
+    return ids;
+  }
+}

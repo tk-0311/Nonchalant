@@ -1,0 +1,31 @@
+{
+  "name": "nonchalant-local",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "node --import tsx scripts/dev.ts",
+    "start": "node --env-file-if-exists=.env.local dist/server/src/server.js",
+    "test": "node --import tsx --test test/*.test.js test/*.test.tsx",
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.json",
+    "build": "node --import tsx scripts/build.ts",
+    "setup": "node --import tsx scripts/setup.ts"
+  },
+  "dependencies": {
+    "@vercel/functions": "3.12.0",
+    "@supabase/supabase-js": "2.78.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.0",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vite": "8.4.0"
+  }
+}
