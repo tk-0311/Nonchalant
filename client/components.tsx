@@ -310,10 +310,12 @@ export function Connections({
   busy,
   saving = false,
   onSave,
+  onRegistry,
 }: {
   providers: Provider[];
   busy: boolean;
   saving?: boolean;
+  onRegistry?: () => void;
   onSave: (
     providerId: number,
     input: KeyInput,
@@ -536,7 +538,7 @@ export function Connections({
             <span aria-hidden="true">◈</span>
             <h3>No providers registered</h3>
             <p>
-              Add a provider in Model Registry, then refresh this workspace.
+              Add a provider in Model Registry to configure its connection here.
             </p>
           </div>
         )}
@@ -544,13 +546,9 @@ export function Connections({
           <span aria-hidden="true">ⓘ</span>
           <p>
             Manage provider names and model IDs in{" "}
-            <a
-              href="https://chucklesome-model-registry-tk.poisedspool4.chatgpt.site"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
+            {onRegistry ? <button className="table-action" type="button" disabled={busy} onClick={onRegistry}>
               Model Registry
-            </a>
+            </button> : "Model Registry"}
             . Configure their credentials here.
           </p>
         </div>

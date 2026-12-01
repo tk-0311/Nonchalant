@@ -7,7 +7,9 @@ import type {
   CaptionRepository,
   ImageSource,
   RegistryModel,
+  RegistryModelInput,
   RegistryProvider,
+  RegistryProviderInput,
   SupabaseUser,
 } from "./contracts";
 
@@ -27,6 +29,7 @@ interface RequestOptions {
   query?: Query;
   body?: unknown;
   prefer?: string;
+  registry?: "provider" | "model";
 }
 interface RepositoryOptions {
   url: string;
@@ -187,6 +190,62 @@ function one<T>(rows: readonly T[], description: string): T {
   return rows[0];
 }
 
+function registryInput(value: unknown, allowed: readonly string[]): Record<string, unknown> {
+  const input = record(value);
+  if (!input || Object.keys(input).some((key) => !allowed.includes(key)))
+    throw new RepositoryError("Use the supported registry fields only.");
+  return input;
+}
+
+function registryText(value: unknown, label: string, maximum: number): string {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > maximum)
+    throw new RepositoryError(`${label} must contain between 1 and ${maximum} characters.`);
+  return value.trim();
+}
+
+function providerInput(value: unknown): RegistryProviderInput {
+  const input = registryInput(value, ["name"]);
+  return { name: registryText(input.name, "Provider name", 160) };
+}
+
+function modelInput(value: unknown): RegistryModelInput {
+  const input = registryInput(value, [
+    "name", "provider_model_id", "llm_provider_id", "is_temperature_supported",
+  ]);
+  if (typeof input.is_temperature_supported !== "boolean")
+    throw new RepositoryError("Choose whether this model supports temperature.");
+  return {
+    name: registryText(input.name, "Model name", 160),
+    provider_model_id: registryText(input.provider_model_id, "Provider model ID", 300),
+    llm_provider_id: positiveId(input.llm_provider_id, "model provider"),
+    is_temperature_supported: input.is_temperature_supported,
+  };
+}
+
+function savedRegistryRow(
+  value: unknown,
+  kind: "provider" | "model",
+  expectedId?: number,
+): Record<string, unknown> {
+  if (!Array.isArray(value))
+    throw new RepositoryError("The registry returned an invalid save response.", 502);
+  if (value.length === 0)
+    throw new RepositoryError(
+      expectedId === undefined
+        ? `The saved ${kind} was not returned. Refresh the registry before trying again.`
+        : `This ${kind} could not be updated. It may have been removed or your account may not have access. Refresh the registry and try again.`,
+      expectedId === undefined ? 502 : 404,
+    );
+  const row = record(value[0]);
+  if (
+    value.length !== 1 || !row ||
+    typeof row.id !== "number" || !Number.isSafeInteger(row.id) || row.id <= 0 ||
+    (expectedId !== undefined && row.id !== expectedId) ||
+    typeof row.name !== "string" || !row.name.trim()
+  ) throw new RepositoryError("The registry returned an invalid save response.", 502);
+  return row;
+}
+
 function stableCaptionId(
   project: string,
   userId: string,
@@ -266,7 +325,7 @@ export class SupabaseRepository implements CaptionRepository {
   async request(
     token: string,
     path: string,
-    { method = "GET", query = {}, body, prefer }: RequestOptions = {},
+    { method = "GET", query = {}, body, prefer, registry }: RequestOptions = {},
   ): Promise<unknown> {
     if (
       typeof token !== "string" ||
@@ -300,6 +359,29 @@ export class SupabaseRepository implements CaptionRepository {
     }
     if (!response.ok) {
       // Do not echo upstream bodies, which can contain user data or SQL details.
+      if (registry) {
+        let code: unknown;
+        try {
+          const detail = await response.text();
+          if (detail.length <= 65536) code = record(JSON.parse(detail))?.code;
+        } catch { /* Only known error codes are used; upstream messages stay private. */ }
+        if (response.status === 403 || (response.status !== 401 && code === "42501"))
+          throw new RepositoryError("Your account does not have permission to manage this registry.", 403);
+        if (response.status !== 401 && (code === "23505" || (response.status === 409 && code !== "23503")))
+          throw new RepositoryError(
+            registry === "model"
+              ? "This model ID is already registered for that provider."
+              : "A provider with this name already exists.",
+            409,
+          );
+        if (response.status !== 401 && code === "23503")
+          throw new RepositoryError(
+            "The provider or your user profile could not be found. Refresh the registry and try again.",
+            400,
+          );
+        if (response.status !== 401 && (code === "23514" || code === "22P02"))
+          throw new RepositoryError("Check the registry fields and try again.", 400);
+      }
       if (response.status === 401)
         throw new RepositoryError(
           "Your session has expired. Sign in again and retry.",
@@ -407,6 +489,73 @@ export class SupabaseRepository implements CaptionRepository {
       ),
       "The model",
     );
+  }
+
+  async createProvider(token: string, userId: string, input: unknown): Promise<RegistryProvider> {
+    return this.saveProvider(token, userId, input);
+  }
+
+  async updateProvider(token: string, userId: string, id: number, input: unknown): Promise<RegistryProvider> {
+    return this.saveProvider(token, userId, input, positiveId(id, "provider ID"));
+  }
+
+  private async saveProvider(
+    token: string, userId: string, input: unknown, id?: number,
+  ): Promise<RegistryProvider> {
+    const actor = uuid(userId, "user ID");
+    const payload = providerInput(input);
+    const result = await this.request(token, "/rest/v1/llm_providers", {
+      method: id === undefined ? "POST" : "PATCH",
+      query: { select: PROVIDER_FIELDS, ...(id !== undefined ? { id: `eq.${id}` } : {}) },
+      prefer: "return=representation",
+      registry: "provider",
+      body: {
+        ...payload,
+        ...(id === undefined ? { created_by_user_id: actor } : {}),
+        modified_by_user_id: actor,
+      },
+    });
+    const row = savedRegistryRow(result, "provider", id);
+    return { id: row.id as number, name: row.name as string };
+  }
+
+  async createModel(token: string, userId: string, input: unknown): Promise<RegistryModel> {
+    return this.saveModel(token, userId, input);
+  }
+
+  async updateModel(token: string, userId: string, id: number, input: unknown): Promise<RegistryModel> {
+    return this.saveModel(token, userId, input, positiveId(id, "model ID"));
+  }
+
+  private async saveModel(
+    token: string, userId: string, input: unknown, id?: number,
+  ): Promise<RegistryModel> {
+    const actor = uuid(userId, "user ID");
+    const payload = modelInput(input);
+    const result = await this.request(token, "/rest/v1/llm_models", {
+      method: id === undefined ? "POST" : "PATCH",
+      query: { select: MODEL_FIELDS, ...(id !== undefined ? { id: `eq.${id}` } : {}) },
+      prefer: "return=representation",
+      registry: "model",
+      body: {
+        ...payload,
+        ...(id === undefined ? { created_by_user_id: actor } : {}),
+        modified_by_user_id: actor,
+      },
+    });
+    const row = savedRegistryRow(result, "model", id);
+    if (
+      typeof row.provider_model_id !== "string" || !row.provider_model_id.trim() ||
+      typeof row.llm_provider_id !== "number" || !Number.isSafeInteger(row.llm_provider_id) || row.llm_provider_id <= 0 ||
+      typeof row.is_temperature_supported !== "boolean"
+    ) throw new RepositoryError("The registry returned an invalid save response.", 502);
+    return {
+      id: row.id as number,
+      name: row.name as string,
+      provider_model_id: row.provider_model_id,
+      llm_provider_id: row.llm_provider_id,
+      is_temperature_supported: row.is_temperature_supported,
+    };
   }
 
   async planCaptionJob(

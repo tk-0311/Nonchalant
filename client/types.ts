@@ -1,4 +1,4 @@
-export type View = "connections" | "playground" | "jobs";
+export type View = "connections" | "registry" | "playground" | "jobs";
 export type Adapter =
   | "openai"
   | "anthropic"
@@ -96,6 +96,27 @@ export interface Model {
   provider_model_id: string;
   llm_provider_id: number;
   is_temperature_supported: boolean;
+}
+
+export interface ProviderInput {
+  name: string;
+}
+
+export interface ModelInput {
+  name: string;
+  provider_model_id: string;
+  llm_provider_id: number;
+  is_temperature_supported: boolean;
+}
+
+export interface SavedProviderResponse {
+  saved: true;
+  provider: { id: number; name: string };
+}
+
+export interface SavedModelResponse {
+  saved: true;
+  model: Model;
 }
 
 export interface JobProgress {

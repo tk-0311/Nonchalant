@@ -58,6 +58,16 @@ export interface RegistryModel {
   is_temperature_supported: boolean;
 }
 
+export interface RegistryProviderInput {
+  name: string;
+}
+
+export interface RegistryModelInput extends RegistryProviderInput {
+  provider_model_id: string;
+  llm_provider_id: number;
+  is_temperature_supported: boolean;
+}
+
 export interface ImageSource {
   id?: string;
   url?: string | null;
@@ -124,6 +134,10 @@ export interface CaptionRepository {
   listProviders(token: string): Promise<RegistryProvider[]>;
   listModels(token: string): Promise<RegistryModel[]>;
   getModel(token: string, id: number | string): Promise<RegistryModel>;
+  createProvider(token: string, userId: string, input: unknown): Promise<RegistryProvider>;
+  updateProvider(token: string, userId: string, id: number, input: unknown): Promise<RegistryProvider>;
+  createModel(token: string, userId: string, input: unknown): Promise<RegistryModel>;
+  updateModel(token: string, userId: string, id: number, input: unknown): Promise<RegistryModel>;
   planCaptionJob(
     token: string,
     userId: string,

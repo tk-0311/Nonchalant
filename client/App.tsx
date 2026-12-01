@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ApiError, createApiRequest } from "./api";
+import { Registry } from "./Registry";
 import {
   AccessView,
   AuthView,
@@ -19,7 +20,6 @@ import {
   configurationErrorText,
   isCancelled,
   parsePublicConfig,
-  pretty,
   safeMessage,
 } from "./types";
 import type {
@@ -31,16 +31,24 @@ import type {
   KeyInput,
   KeyResponse,
   Model,
+  ModelInput,
   Provider,
+  ProviderInput,
   PublicConfig,
+  SavedModelResponse,
+  SavedProviderResponse,
   View,
 } from "./types";
 
-type Operation = "refresh" | "save" | "generate" | "retry" | "signout";
+type Operation = "refresh" | "save" | "registry" | "generate" | "retry" | "signout";
 const TITLES: Record<View, [string, string]> = {
   connections: [
     "Provider connections",
     "The credentials behind your models, all in one place.",
+  ],
+  registry: [
+    "Model registry",
+    "Register providers and models, then use them across your workspace.",
   ],
   playground: [
     "Playground",
@@ -50,6 +58,12 @@ const TITLES: Record<View, [string, string]> = {
     "Generation jobs",
     "Follow every request, from the first step to the final response.",
   ],
+};
+const VIEW_LABELS: Record<View, string> = {
+  connections: "Connections", registry: "Model registry", playground: "Playground", jobs: "Jobs",
+};
+const VIEW_ICONS: Record<View, string> = {
+  connections: "◈", registry: "▦", playground: "✧", jobs: "▤",
 };
 
 export default function App() {
@@ -356,7 +370,7 @@ export default function App() {
   }, [api, selectedJobId, pollRevision, identity?.admin, identity?.user.id]);
 
   useEffect(() => {
-    if (!selectedJobId || view === "connections") return;
+    if (!selectedJobId || (view !== "playground" && view !== "jobs")) return;
     const frame = requestAnimationFrame(() =>
       resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
     );
@@ -497,6 +511,61 @@ export default function App() {
     }
   }
 
+  async function refreshAfterRegistrySave() {
+    try {
+      await refreshWorkspace();
+    } catch (failure) {
+      if (!isCancelled(failure))
+        setWorkspaceError("The registry record was saved, but the workspace could not refresh. Use Refresh to reload it.");
+    }
+  }
+
+  async function saveProvider(id: number | null, input: ProviderInput, onConfirmed: () => void) {
+    const operationToken = beginOperation("registry");
+    try {
+      const result = await api<SavedProviderResponse>(id === null ? "/api/providers" : `/api/providers/${id}`, {
+        method: id === null ? "POST" : "PATCH", body: input,
+      });
+      if (!result.saved || !result.provider || !Number.isSafeInteger(result.provider.id) ||
+        result.provider.id <= 0 || typeof result.provider.name !== "string" ||
+        (id !== null && result.provider.id !== id))
+        throw new Error("The backend did not confirm the provider save. Refresh before trying again.");
+      const provider = result.provider;
+      setProviders((current) => {
+        const previous = current.find((item) => item.id === provider.id);
+        return [...current.filter((item) => item.id !== provider.id), {
+          ...provider, connection: previous?.connection ?? null,
+        }].sort((a, b) => a.id - b.id);
+      });
+      onConfirmed();
+      setToast(id === null ? "Provider registered." : "Provider updated.");
+      await refreshAfterRegistrySave();
+    } finally {
+      await finishOperation(operationToken);
+    }
+  }
+
+  async function saveModel(id: number | null, input: ModelInput, onConfirmed: () => void) {
+    const operationToken = beginOperation("registry");
+    try {
+      const result = await api<SavedModelResponse>(id === null ? "/api/models" : `/api/models/${id}`, {
+        method: id === null ? "POST" : "PATCH", body: input,
+      });
+      const model = result.model;
+      if (!result.saved || !model || !Number.isSafeInteger(model.id) || model.id <= 0 ||
+        typeof model.name !== "string" || typeof model.provider_model_id !== "string" ||
+        !Number.isSafeInteger(model.llm_provider_id) || model.llm_provider_id <= 0 ||
+        typeof model.is_temperature_supported !== "boolean" || (id !== null && model.id !== id))
+        throw new Error("The backend did not confirm the model save. Refresh before trying again.");
+      setModels((current) => [...current.filter((item) => item.id !== model.id), model].sort((a, b) => a.id - b.id));
+      onConfirmed();
+      setToast(id === null ? "Model registered." : "Model updated.");
+      await refreshAfterRegistrySave();
+    } finally {
+      await finishOperation(operationToken);
+    }
+  }
+
   function selectJob(id: string) {
     setSelectedJobId(id);
     setSelectedJob(null);
@@ -557,7 +626,7 @@ export default function App() {
         </a>
         <div className="nav-label">WORKSPACE</div>
         <nav aria-label="Workspace navigation">
-          {(["connections", "playground", "jobs"] as const).map((name) => (
+          {(["connections", "registry", "playground", "jobs"] as const).map((name) => (
             <button
               key={name}
               className={`nav-item ${view === name ? "active" : ""}`}
@@ -566,20 +635,18 @@ export default function App() {
               onClick={() => setView(name)}
             >
               <span className="nav-icon" aria-hidden="true">
-                {name === "connections"
-                  ? "◈"
-                  : name === "playground"
-                    ? "✧"
-                    : "▤"}
+                {VIEW_ICONS[name]}
               </span>
-              {pretty(name)}
+              {VIEW_LABELS[name]}
               {name !== "playground" && (
                 <span className="nav-count">
                   {name === "connections"
                     ? providers.filter(
                         (provider) => provider.connection?.hasKey,
                       ).length || (admin ? 0 : "—")
-                    : jobs.length || (admin ? 0 : "—")}
+                    : name === "registry"
+                      ? models.length || (admin ? 0 : "—")
+                      : jobs.length || (admin ? 0 : "—")}
                 </span>
               )}
             </button>
@@ -598,7 +665,7 @@ export default function App() {
         <header className="topbar">
           <div className="breadcrumb">
             Backend workspace <span>/</span>
-            <strong>{pretty(view)}</strong>
+            <strong>{VIEW_LABELS[view]}</strong>
           </div>
           <div className="header-actions">
             <span className="instance-label">
@@ -681,6 +748,7 @@ export default function App() {
                   busy={busy}
                   saving={operation === "save"}
                   onSave={saveConnection}
+                  onRegistry={() => setView("registry")}
                 />
               </section>
               <section hidden={view !== "playground"}>
@@ -692,10 +760,19 @@ export default function App() {
                   onGenerate={generate}
                 />
               </section>
+              <section hidden={view !== "registry"}>
+                <Registry
+                  providers={providers}
+                  models={models}
+                  busy={busy}
+                  onSaveProvider={saveProvider}
+                  onSaveModel={saveModel}
+                />
+              </section>
               <section hidden={view !== "jobs"}>
                 <Jobs jobs={jobs} busy={busy} onSelect={selectJob} />
               </section>
-              {selectedJobId && view !== "connections" && (
+              {selectedJobId && (view === "playground" || view === "jobs") && (
                 <JobResult
                   jobId={selectedJobId}
                   job={selectedJob}

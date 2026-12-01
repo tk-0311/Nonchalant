@@ -257,6 +257,33 @@ export async function createApp(
         connection: await vault.save(provider, input, token),
       });
     }
+    const registryMatch = /^\/api\/(providers|models)(?:\/(\d+))?$/.exec(pathname);
+    if (registryMatch && ["POST", "PATCH"].includes(method)) {
+      const { token, user } = await identity(request);
+      const [, kind, recordId] = registryMatch;
+      if ((method === "POST" && recordId) || (method === "PATCH" && !recordId))
+        throw new HttpError(400, "Choose the registry record to update.");
+      const input = await body(request, 4096);
+      fields(input, kind === "providers"
+        ? ["name"]
+        : ["name", "provider_model_id", "llm_provider_id", "is_temperature_supported"]);
+      if (!(await store.rateLimit(`registry:${user.id}`, 30, 60000)))
+        throw new HttpError(429, "Please wait before changing more registry records.");
+      if (kind === "providers") {
+        const provider = method === "POST"
+          ? await repository.createProvider(token, user.id, input)
+          : await repository.updateProvider(token, user.id, positiveId(recordId), input);
+        return json({ saved: true, provider }, method === "POST" ? 201 : 200);
+      }
+      const model = method === "POST"
+        ? await repository.createModel(token, user.id, input)
+        : await repository.updateModel(token, user.id, positiveId(recordId), input);
+      return json({ saved: true, model }, method === "POST" ? 201 : 200);
+    }
+    if (method === "GET" && pathname === "/api/models") {
+      const { token } = await identity(request);
+      return json({ models: await repository.listModels(token) });
+    }
     if (method === "GET" && pathname === "/api/jobs") {
       const { user } = await identity(request);
       return json({ jobs: await jobs.list(user.id) });
@@ -451,7 +478,7 @@ export async function createApp(
       response.headers.set("Vary", "Origin");
       response.headers.set(
         "Access-Control-Allow-Methods",
-        "GET,POST,PUT,OPTIONS",
+        "GET,POST,PUT,PATCH,OPTIONS",
       );
       response.headers.set(
         "Access-Control-Allow-Headers",

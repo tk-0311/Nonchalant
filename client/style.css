@@ -1528,6 +1528,47 @@ footer > span {
     min-height: calc(100vh - 265px);
   }
 }
+.registry-workspace {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+.registry-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.registry-switcher .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.registry-search {
+  max-width: 650px;
+}
+.registry-search label {
+  margin-top: 0;
+}
+.registry-workspace > section,
+.registry-workspace .panel {
+  min-width: 0;
+}
+.registry-workspace .connection-layout {
+  grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.4fr);
+  align-items: start;
+}
+.registry-workspace td:first-child {
+  max-width: 300px;
+  overflow-wrap: anywhere;
+}
+.registry-workspace td strong {
+  color: var(--ink);
+}
+@media (max-width: 1190px) {
+  .registry-workspace .connection-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 /* Keep task controls readable on small screens as well. */
 label,
 input,

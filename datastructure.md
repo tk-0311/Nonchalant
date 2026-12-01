@@ -19,6 +19,12 @@ The application uses Next.js 16.4.6 App Router with strict TypeScript. `app/page
 
 `GET /config` supplies only validated public Supabase settings and safe setup diagnostics: `backendReady`, `missingSettings`, `invalidSettings` and selected `storage`. This endpoint returns HTTP 200 for incomplete setup without requiring durable storage to initialize. An invalid public key is returned as an empty value rather than exposing a mistakenly supplied privileged key. The dashboard reports the actual missing or invalid setting names, uses local or Vercel setup guidance and does not initialize sign-in while `backendReady` is false. Runtime and generation APIs continue enforcing their full configuration requirements.
 
+## Registry management
+
+Nonchalant's **Model registry** view creates and updates `llm_providers` and `llm_models` through authenticated POST/PATCH API routes. Provider writes accept only `name`; model writes accept only `name,provider_model_id,llm_provider_id,is_temperature_supported`. Inserts set both audit user UUIDs to the verified caller, and updates set only `modified_by_user_id` while preserving creation fields. Existing database audit triggers and registry RLS remain authoritative. These requests use the public Supabase key plus the caller's JWT, never the private job-storage key.
+
+Registry saves return the confirmed catalog row and update the shared client catalog for Connections and Playground. Provider credentials remain separate and bound to provider IDs. Queued jobs keep their immutable model/provider snapshots when registry metadata changes. No registry schema migration or permission change is required.
+
 ## Existing Supabase writes from end-user generation
 
 `captions`: deterministic UUID per project/user/job/task/output index, image ID, flavor ID, content, private visibility, initiating profile/audit IDs, and minimal job metadata. It does not overwrite an existing caption on conflict. Readback verifies saved identity/content before proceeding.

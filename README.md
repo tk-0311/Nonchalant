@@ -27,7 +27,9 @@ The setup screen reports the actual missing or invalid settings. Locally, update
 3. In **Provider keys**, select a registered provider and adapter, then save its API key. The key is encrypted server-side; future reads show only its configured status and last four characters. Re-entering a key replaces that provider connection's saved key.
 4. In **Test generation**, select an existing model, enter a prompt, and run the test. This sends a real paid provider request only when you click the generation button. Inspect the result and job history.
 
-Providers and models come from Chucklesome's `llm_providers` and `llm_models` tables. Create or edit their records in the existing Model Registry; refresh this dashboard after making changes. A provider's adapter determines which API is used, while a model's `provider_model_id` is sent unchanged to that provider.
+Providers and models come from Chucklesome's `llm_providers` and `llm_models` tables. Open **Model registry** in Nonchalant to search, register and edit providers and models. Saved records update the Connections and Playground selectors immediately. A provider's adapter determines which API is used, while a model's `provider_model_id` is sent unchanged to that provider.
+
+The registry supports provider names, model display names, exact provider model IDs, provider relationships and temperature capability. Edit loads an existing record; Cancel leaves it unchanged. Failed saves retain the form draft. Provider registration is separate from its API key, which is configured under **Connections**. Existing database registry permissions remain authoritative in addition to Nonchalant's superadmin check. Renaming a provider preserves its encrypted connection, and model edits do not rewrite jobs that already snapshot that model.
 
 Email/password sign-in requires no OAuth callback change. Google sign-in requires the local origin `http://localhost:4010/` in the project's Supabase Auth redirect allowlist. No Auth settings are changed automatically.
 
@@ -63,6 +65,11 @@ Implemented API:
 | `GET /config`                          | Public Supabase configuration and safe backend setup diagnostics          |
 | `GET /api/me`                          | Verified current identity and server-admin readiness                     |
 | `GET /api/providers`                   | Registry models/providers with masked connection status                  |
+| `POST /api/providers`                  | Register a provider with the verified user's audit identity               |
+| `PATCH /api/providers/:id`             | Rename one existing provider                                             |
+| `GET /api/models`                      | List registered models                                                   |
+| `POST /api/models`                     | Register a model and its provider relationship                            |
+| `PATCH /api/models/:id`                | Update one model's name, provider model ID, provider or temperature support |
 | `PUT /api/providers/:id/key`           | Save or replace an encrypted provider connection                         |
 | `POST /api/generate`                   | Queue a model test with text input                                       |
 | `GET /api/jobs`                        | Current user's recent jobs                                               |
