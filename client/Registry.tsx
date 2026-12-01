@@ -320,7 +320,7 @@ export function Registry({
                 : modelError} />
               <div className="form-footer">
                 {modelId !== null ? <button className="button secondary" type="button" disabled={locked} onClick={resetModel}>Cancel edit</button>
-                  : <span className="field-help">Saved models appear in the Playground.</span>}
+                  : <span className="field-help">Saved models are available for prompt chain steps.</span>}
                 <button className="button primary" type="submit"
                   disabled={locked || !selectedProvider || missingModel}>
                   {savingModel ? "Saving…" : modelId === null ? "Add model" : "Save model changes"}

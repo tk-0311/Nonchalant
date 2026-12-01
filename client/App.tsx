@@ -5,6 +5,7 @@ import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ApiError, createApiRequest } from "./api";
 import { Registry } from "./Registry";
+import { PromptChains } from "./PromptChains";
 import {
   AccessView,
   AuthView,
@@ -13,7 +14,6 @@ import {
   InlineError,
   JobResult,
   Jobs,
-  Playground,
 } from "./components";
 import {
   ADAPTERS,
@@ -25,7 +25,7 @@ import {
 } from "./types";
 import type {
   CatalogResponse,
-  GenerationInput,
+  CaptionGenerationInput,
   Identity,
   JobDetail,
   JobSummary,
@@ -35,6 +35,7 @@ import type {
   ModelInput,
   Provider,
   ProviderInput,
+  PromptChain,
   PublicConfig,
   SavedModelResponse,
   SavedProviderResponse,
@@ -51,9 +52,9 @@ const TITLES: Record<View, [string, string]> = {
     "Model registry",
     "Register providers and models, then use them across your workspace.",
   ],
-  playground: [
-    "Playground",
-    "A quick prompt. A real response. Your connection, tested.",
+  chains: [
+    "Prompt chains",
+    "Explore your humor flavors and run their steps on study images.",
   ],
   jobs: [
     "Generation jobs",
@@ -61,10 +62,10 @@ const TITLES: Record<View, [string, string]> = {
   ],
 };
 const VIEW_LABELS: Record<View, string> = {
-  connections: "Connections", registry: "Model registry", playground: "Playground", jobs: "Jobs",
+  connections: "Connections", registry: "Model registry", chains: "Prompt chains", jobs: "Jobs",
 };
 const VIEW_ICONS: Record<View, string> = {
-  connections: "◈", registry: "▦", playground: "✧", jobs: "▤",
+  connections: "◈", registry: "▦", chains: "⌘", jobs: "▤",
 };
 
 export default function App() {
@@ -76,6 +77,8 @@ export default function App() {
   const [identity, setIdentityState] = useState<Identity | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [models, setModels] = useState<Model[]>([]);
+  const [chains, setChains] = useState<PromptChain[]>([]);
+  const [chainError, setChainError] = useState("");
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [view, setView] = useState<View>("connections");
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -128,6 +131,8 @@ export default function App() {
       setIdentity(null);
       setProviders([]);
       setModels([]);
+      setChains([]);
+      setChainError("");
       setJobs([]);
       setSelectedJobId(null);
       setSelectedJob(null);
@@ -144,9 +149,16 @@ export default function App() {
   const refreshWorkspace = useCallback(async () => {
     const sequence = ++dataSequence.current;
     setWorkspaceError("");
-    const [catalog, history] = await Promise.all([
+    const [catalog, history, chainCatalog] = await Promise.all([
       api<CatalogResponse>("/api/providers"),
       api<{ jobs: JobSummary[] }>("/api/jobs"),
+      api<{ chains: PromptChain[] }>("/api/prompt-chains").then(
+        (data) => ({ data, error: "" }),
+        (failure: unknown) => {
+          if (isCancelled(failure)) throw failure;
+          return { data: null, error: safeMessage(failure) };
+        },
+      ),
     ]);
     if (sequence !== dataSequence.current)
       throw new DOMException("Workspace request superseded.", "AbortError");
@@ -159,6 +171,12 @@ export default function App() {
     setProviders(catalog.providers);
     setModels(catalog.models);
     setJobs(history.jobs);
+    if (chainCatalog.data && Array.isArray(chainCatalog.data.chains)) {
+      setChains(chainCatalog.data.chains);
+      setChainError("");
+    } else {
+      setChainError(chainCatalog.error || "The backend returned an unexpected prompt chain catalog. Use Refresh to try again.");
+    }
     catalogLoaded.current = true;
   }, [api]);
 
@@ -371,7 +389,7 @@ export default function App() {
   }, [api, selectedJobId, pollRevision, identity?.admin, identity?.user.id]);
 
   useEffect(() => {
-    if (!selectedJobId || (view !== "playground" && view !== "jobs")) return;
+    if (!selectedJobId || (view !== "chains" && view !== "jobs")) return;
     const frame = requestAnimationFrame(() =>
       resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
     );
@@ -583,19 +601,21 @@ export default function App() {
     resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  async function generate(input: GenerationInput, idempotencyKey: string) {
+  async function runChain(input: CaptionGenerationInput, idempotencyKey: string) {
     const token = beginOperation("generate");
     try {
-      const result = await api<{ jobId: string }>("/api/generate", {
+      const result = await api<{ jobId: string }>("/pipeline/generate-captions", {
         method: "POST",
         body: input,
         headers: { "Idempotency-Key": idempotencyKey },
       });
-      if (!result.jobId || typeof result.jobId !== "string")
+      if (typeof result.jobId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(result.jobId))
         throw new Error(
-          "The backend did not return a job ID. Check Jobs before submitting another test.",
+          "The backend did not return a job ID. Check Jobs before submitting the chain again.",
         );
       selectJob(result.jobId);
+      setToast("Caption chain queued.");
     } finally {
       await finishOperation(token);
     }
@@ -633,7 +653,7 @@ export default function App() {
         </a>
         <div className="nav-label">WORKSPACE</div>
         <nav aria-label="Workspace navigation">
-          {(["connections", "registry", "playground", "jobs"] as const).map((name) => (
+          {(["connections", "registry", "chains", "jobs"] as const).map((name) => (
             <button
               key={name}
               className={`nav-item ${view === name ? "active" : ""}`}
@@ -645,17 +665,17 @@ export default function App() {
                 {VIEW_ICONS[name]}
               </span>
               {VIEW_LABELS[name]}
-              {name !== "playground" && (
-                <span className="nav-count">
+              <span className="nav-count">
                   {name === "connections"
                     ? providers.filter(
                         (provider) => provider.connection?.hasKey,
                       ).length || (admin ? 0 : "—")
                     : name === "registry"
                       ? models.length || (admin ? 0 : "—")
+                      : name === "chains"
+                        ? chains.length || (admin ? 0 : "—")
                       : jobs.length || (admin ? 0 : "—")}
-                </span>
-              )}
+              </span>
             </button>
           ))}
         </nav>
@@ -758,13 +778,15 @@ export default function App() {
                   onRegistry={() => setView("registry")}
                 />
               </section>
-              <section hidden={view !== "playground"}>
-                <Playground
+              <section hidden={view !== "chains"}>
+                <InlineError text={chainError} />
+                <PromptChains
+                  chains={chains}
                   providers={providers}
                   models={models}
-                  busy={busy}
+                  busy={busy || Boolean(chainError)}
                   submitting={operation === "generate"}
-                  onGenerate={generate}
+                  onRun={runChain}
                 />
               </section>
               <section hidden={view !== "registry"}>
@@ -779,7 +801,7 @@ export default function App() {
               <section hidden={view !== "jobs"}>
                 <Jobs jobs={jobs} busy={busy} onSelect={selectJob} />
               </section>
-              {selectedJobId && (view === "playground" || view === "jobs") && (
+              {selectedJobId && (view === "chains" || view === "jobs") && (
                 <JobResult
                   jobId={selectedJobId}
                   job={selectedJob}

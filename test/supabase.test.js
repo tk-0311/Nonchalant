@@ -206,6 +206,16 @@ test("image-set plans deduplicate membership and use the global humor mix", asyn
   assert.equal(plan.tasks[0].captionCount, 2);
 });
 
+test("caption planning enforces the same 40-task limit as job execution", async () => {
+  const images = Array.from({ length: 41 }, (_, index) => ({ id: `20000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}` }));
+  const { repo, calls } = project({
+    images,
+    study_image_set_image_mappings: images.map((image, index) => ({ id: index + 1, study_image_set_id: 8, image_id: image.id })),
+  });
+  await assert.rejects(repo.planCaptionJob("token", USER, { studyId: 7, studyImageSetId: 8, humorFlavorSlug: "dry" }), /at most 40/);
+  assert.ok(!calls.some((call) => call.url.pathname.endsWith("humor_flavor_steps")));
+});
+
 test("plans reject inaccessible records, unsupported operations and ambiguous requests before generation", async () => {
   const { repo } = project();
   await assert.rejects(

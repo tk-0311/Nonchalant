@@ -10,7 +10,6 @@ import {
   Connections,
   JobResult,
   Jobs,
-  Playground,
 } from "../client/components";
 import type { Identity, JobDetail, Model, Provider } from "../client/types";
 import {
@@ -73,6 +72,8 @@ const job: JobDetail = {
 test("the Next.js client dashboard renders its initial shell without browser globals", () => {
   const html = renderToStaticMarkup(<App />);
   assert.match(html, /Nonchalant/);
+  assert.match(html, /Prompt chains/);
+  assert.ok(!html.includes("Playground"));
   assert.ok(!html.includes("undefined"));
 });
 
@@ -207,20 +208,6 @@ test("Connections updates credentials while API settings are managed in Model Re
   assert.match(html, /https:\/\/api\.groq\.com\/openai\/v1/);
   assert.match(html, /Key update needed/);
   assert.match(html, /id="api-key"[^>]*type="password"/);
-});
-
-test("playground remains disabled until a model and configured connection are selected", () => {
-  const html = renderToStaticMarkup(
-    <Playground
-      providers={providers}
-      models={models}
-      busy={false}
-      onGenerate={async () => {}}
-    />,
-  );
-  assert.match(html, /Caption model/);
-  assert.match(html, /disabled=""[^>]*>Run test/);
-  assert.match(html, /maxLength="12000"/);
 });
 
 test("job rendering escapes output and keeps explicit retry and progress controls", () => {

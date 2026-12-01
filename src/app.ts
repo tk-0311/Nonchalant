@@ -293,6 +293,10 @@ export async function createApp(
       const { token } = await identity(request);
       return json({ models: await repository.listModels(token) });
     }
+    if (method === "GET" && pathname === "/api/prompt-chains") {
+      const { token } = await identity(request);
+      return json({ chains: await repository.listPromptChains(token) });
+    }
     if (method === "GET" && pathname === "/api/jobs") {
       const { user } = await identity(request);
       return json({ jobs: await jobs.list(user.id) });

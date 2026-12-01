@@ -1,4 +1,4 @@
-export type View = "connections" | "registry" | "playground" | "jobs";
+export type View = "connections" | "registry" | "chains" | "jobs";
 export type Adapter =
   | "openai"
   | "anthropic"
@@ -172,12 +172,36 @@ export interface KeyResponse {
   connection: ProviderConnection;
 }
 
-export interface GenerationInput {
+export interface PromptChainStep {
+  id: number;
+  order: number;
   modelId: number;
-  prompt: string;
-  systemPrompt?: string;
-  temperature?: number;
+  systemPrompt: string;
+  userPrompt: string;
+  temperature: number | null;
+  inputType: string;
+  outputType: string;
+  stepType: string;
+  hidden: boolean;
+  issues: string[];
 }
+
+export interface PromptChain {
+  id: number;
+  slug: string;
+  captionCount: number;
+  inMix: boolean;
+  steps: PromptChainStep[];
+  issues: string[];
+}
+
+export type CaptionGenerationInput = {
+  studyId: number;
+  humorFlavorSlug: string;
+} & (
+  | { imageId: string; studyImageSetId?: never }
+  | { studyImageSetId: number; imageId?: never }
+);
 
 export const ADAPTERS: Record<Adapter, string> = {
   openai: "OpenAI Responses",

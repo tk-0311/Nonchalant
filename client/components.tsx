@@ -11,13 +11,11 @@ import {
   safeMessage,
 } from "./types";
 import type {
-  GenerationInput,
   Identity,
   JobDetail,
   JobStatus,
   JobSummary,
   KeyInput,
-  Model,
   Provider,
   PublicConfig,
 } from "./types";
@@ -153,7 +151,7 @@ export function AuthView({
           <br />A little more creation.
         </h1>
         <p>
-          Connect your model providers, test a prompt,
+          Connect your model providers, run a prompt chain,
           <br className="desktop-only" /> and keep an eye on every generation.
         </p>
         <div className="auth-art" aria-hidden="true">
@@ -531,209 +529,6 @@ export function Connections({
   );
 }
 
-export function Playground({
-  models,
-  providers,
-  busy,
-  submitting = false,
-  onGenerate,
-}: {
-  models: Model[];
-  providers: Provider[];
-  busy: boolean;
-  submitting?: boolean;
-  onGenerate: (input: GenerationInput, idempotencyKey: string) => Promise<void>;
-}) {
-  const [modelId, setModelId] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("");
-  const [temperature, setTemperature] = useState("");
-  const [error, setError] = useState("");
-  const pending = useRef<{ key: string; serialized: string } | null>(null);
-  const model = models.find((item) => String(item.id) === modelId);
-  const provider = providers.find((item) => item.id === model?.llm_provider_id);
-  useEffect(() => {
-    if (modelId && !models.some((item) => String(item.id) === modelId)) {
-      setModelId("");
-      pending.current = null;
-    }
-  }, [models, modelId]);
-  function changed() {
-    pending.current = null;
-    setError("");
-  }
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || !model || !provider?.connection?.hasKey || provider.connection.needsKeyUpdate || !prompt.trim())
-      return;
-    const input: GenerationInput = {
-      modelId: model.id,
-      prompt: prompt.trim(),
-      ...(systemPrompt.trim() ? { systemPrompt: systemPrompt.trim() } : {}),
-      ...(model.is_temperature_supported && temperature !== ""
-        ? { temperature: Number(temperature) }
-        : {}),
-    };
-    const serialized = JSON.stringify(input);
-    if (!pending.current || pending.current.serialized !== serialized)
-      pending.current = { key: crypto.randomUUID(), serialized };
-    setError("");
-    try {
-      await onGenerate(input, pending.current.key);
-      pending.current = null;
-    } catch (failure) {
-      if (!isCancelled(failure))
-        setError(
-          `${safeMessage(failure)} Retrying the same prompt will reuse this submission.`,
-        );
-    }
-  }
-  return (
-    <div className="playground-layout">
-      <article className="panel form-panel">
-        <div className="panel-heading">
-          <span className="section-icon" aria-hidden="true">
-            ✧
-          </span>
-          <div>
-            <h2>Try a generation</h2>
-            <p>A small text request to check your connection.</p>
-          </div>
-        </div>
-        <form
-          onSubmit={(event) => {
-            void submit(event);
-          }}
-        >
-          <label htmlFor="model">Model</label>
-          <div className="select-wrap">
-            <select
-              id="model"
-              value={modelId}
-              onChange={(event) => {
-                changed();
-                setModelId(event.target.value);
-              }}
-              required
-              disabled={busy}
-            >
-              <option value="">
-                {models.length
-                  ? "Choose a model"
-                  : "Register a model in Model Registry"}
-              </option>
-              {models.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} ·{" "}
-                  {providers.find((entry) => entry.id === item.llm_provider_id)
-                    ?.name ?? `Provider ${item.llm_provider_id}`}
-                </option>
-              ))}
-            </select>
-          </div>
-          <p className="field-help">
-            {!model
-              ? "Choose a registered model to get started."
-              : provider?.connection?.needsKeyUpdate
-                ? "Update this provider’s key in Connections for its current API settings."
-              : provider?.connection?.hasKey
-                ? `${model.provider_model_id} · Provider key configured`
-                : "Configure this provider’s connection before running a test."}
-          </p>
-          <label htmlFor="prompt">Prompt</label>
-          <textarea
-            id="prompt"
-            rows={5}
-            maxLength={12000}
-            placeholder="Write a short caption about a cat judging my life choices."
-            value={prompt}
-            onChange={(event) => {
-              changed();
-              setPrompt(event.target.value);
-            }}
-            required
-            disabled={busy}
-          />
-          <details className="advanced-fields">
-            <summary>Additional settings</summary>
-            <label htmlFor="system-prompt">
-              System prompt <span className="optional">optional</span>
-            </label>
-            <textarea
-              id="system-prompt"
-              rows={3}
-              maxLength={12000}
-              placeholder="Instructions for how the model should respond."
-              value={systemPrompt}
-              onChange={(event) => {
-                changed();
-                setSystemPrompt(event.target.value);
-              }}
-              disabled={busy}
-            />
-            {model?.is_temperature_supported && (
-              <div>
-                <label htmlFor="temperature">
-                  Temperature <span className="optional">optional</span>
-                </label>
-                <input
-                  id="temperature"
-                  type="number"
-                  min={0}
-                  max={2}
-                  step={0.1}
-                  placeholder="Provider default"
-                  value={temperature}
-                  onChange={(event) => {
-                    changed();
-                    setTemperature(event.target.value);
-                  }}
-                  disabled={busy}
-                />
-                <p className="field-help">
-                  Lower values favor consistency; higher values favor variety.
-                </p>
-              </div>
-            )}
-          </details>
-          <InlineError text={error} />
-          <div className="form-footer">
-            <span className="field-help">
-              Sends a real request to your provider.
-            </span>
-            <button
-              className="button primary"
-              type="submit"
-              disabled={busy || !model || !provider?.connection?.hasKey || provider.connection.needsKeyUpdate}
-              aria-busy={submitting}
-            >
-              {submitting ? "Submitting…" : "Run test"}
-            </button>
-          </div>
-        </form>
-      </article>
-      <aside className="playground-note">
-        <span className="eyebrow">A GOOD PLACE TO START</span>
-        <h2>
-          Make sure the
-          <br />
-          connection clicks.
-        </h2>
-        <p>
-          Pick a model, send a short prompt, and inspect its response below.
-          Your requests are saved as jobs so you can follow their progress.
-        </p>
-        <div className="note-divider" />
-        <h3>Using this with Chucklesome?</h3>
-        <p>
-          This workspace also shows caption jobs submitted to the backend by
-          Chucklesome.
-        </p>
-      </aside>
-    </div>
-  );
-}
-
 export function Jobs({
   jobs,
   busy,
@@ -832,7 +627,7 @@ export function Jobs({
           <div className="empty-state">
             <span aria-hidden="true">▤</span>
             <h3>No jobs yet</h3>
-            <p>Run a test in the playground to create your first job.</p>
+            <p>Run a prompt chain on a study image to create your first job.</p>
           </div>
         )}
       </article>

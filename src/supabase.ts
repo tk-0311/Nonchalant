@@ -8,6 +8,8 @@ import type {
   CaptionRepository,
   ImageSource,
   ProviderAdapter,
+  PromptChain,
+  PromptChainStep,
   RegistryModel,
   RegistryModelInput,
   RegistryProvider,
@@ -152,7 +154,7 @@ const PROMPT_STEPS = new Set([
 
 export class RepositoryError extends Error {
   status: number;
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, readonly missingRelation = false) {
     super(message);
     this.name = "RepositoryError";
     this.status = status;
@@ -383,12 +385,15 @@ export class SupabaseRepository implements CaptionRepository {
     }
     if (!response.ok) {
       // Do not echo upstream bodies, which can contain user data or SQL details.
-      if (registry) {
-        let code: unknown;
+      let code: unknown;
+      if (registry || method === "GET") {
         try {
           const detail = await response.text();
           if (detail.length <= 65536) code = record(JSON.parse(detail))?.code;
         } catch { /* Only known error codes are used; upstream messages stay private. */ }
+      }
+      const missingRelation = method === "GET" && (code === "PGRST205" || code === "42P01");
+      if (registry) {
         if (response.status === 403 || (response.status !== 401 && code === "42501"))
           throw new RepositoryError("Your account does not have permission to manage this registry.", 403);
         if (response.status !== 401 && (code === "23505" || (response.status === 409 && code !== "23503")))
@@ -420,10 +425,12 @@ export class SupabaseRepository implements CaptionRepository {
         throw new RepositoryError(
           "The required Chucklesome database tables or records are unavailable. Check this project’s schema and permissions.",
           503,
+          missingRelation,
         );
       throw new RepositoryError(
         `The Chucklesome database rejected ${method === "GET" ? "a read" : "a save"} (${response.status}). Check its schema and signed-in user permissions.`,
         502,
+        missingRelation,
       );
     }
     if (response.status === 204) return null;
@@ -501,6 +508,151 @@ export class SupabaseRepository implements CaptionRepository {
   listModels(token: string): Promise<RegistryModel[]> {
     return this.rows<RegistryModel>(token, "llm_models", {
       select: MODEL_FIELDS,
+    });
+  }
+
+  async listPromptChains(token: string): Promise<PromptChain[]> {
+    const rawFlavors = await this.rows(token, "humor_flavors", { select: "id,slug" }, { maxRows: 2000 });
+    const malformed = () => new RepositoryError("The prompt chain catalog returned an invalid record. Refresh and try again.", 502);
+    const idOf = (value: unknown): number => {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw malformed();
+      return value;
+    };
+    const flavors = rawFlavors.map((value) => {
+      const row = record(value);
+      if (!row || typeof row.slug !== "string") throw malformed();
+      return { id: idOf(row.id), slug: row.slug };
+    });
+    if (new Set(flavors.map((flavor) => flavor.id)).size !== flavors.length) throw malformed();
+    if (!flavors.length) return [];
+    const readSteps = async (): Promise<Record<string, unknown>[]> => {
+      const batches: Promise<Record<string, unknown>[]>[] = [];
+      for (let offset = 0; offset < flavors.length; offset += 100) batches.push(this.rows(token, "humor_flavor_steps", {
+        select: "id,humor_flavor_id,humor_flavor_step_type_id,llm_input_type_id,llm_output_type_id,llm_model_id,llm_system_prompt,llm_user_prompt,llm_temperature,order_by,is_hidden",
+        humor_flavor_id: `in.(${flavors.slice(offset, offset + 100).map((flavor) => flavor.id).join(",")})`,
+        order: "order_by.asc,id.asc",
+      }));
+      const results = await Promise.allSettled(batches);
+      const failed = results.filter((result) => result.status === "rejected");
+      for (const result of failed)
+        if (!(result.reason instanceof RepositoryError) || !result.reason.missingRelation) throw result.reason;
+      if (failed.length) throw failed[0].reason;
+      const rows = (await Promise.all(batches)).flat();
+      if (rows.length > 20000)
+        throw new RepositoryError("The prompt chain catalog contains more than 20,000 steps. Reduce the catalog before loading it.", 413);
+      return rows;
+    };
+    const reads = [
+      this.listModels(token),
+      readSteps(),
+      this.rows(token, "llm_input_types", { select: "id,slug" }, { maxRows: 100 }),
+      this.rows(token, "llm_output_types", { select: "id,slug" }, { maxRows: 100 }),
+      this.rows(token, "humor_flavor_step_types", { select: "id,slug" }, { maxRows: 100 }),
+      this.rows(token, "humor_flavor_mix", { select: "id,humor_flavor_id,caption_count" }, { maxRows: 100 }),
+    ] as const;
+    // Inspect every read before choosing a setup fallback. A missing relation
+    // must never hide a concurrent authentication, network or permission error.
+    const settled = await Promise.allSettled(reads);
+    if (settled[0].status === "rejected") throw settled[0].reason;
+    const failures = settled.filter((result) => result.status === "rejected");
+    for (const failure of failures)
+      if (!(failure.reason instanceof RepositoryError) || !failure.reason.missingRelation)
+        throw failure.reason;
+    if (failures.length) return flavors.sort((a, b) => a.id - b.id).map((flavor) => ({
+      id: flavor.id, slug: flavor.slug.slice(0, 200), captionCount: 1, inMix: false, steps: [],
+      issues: ["Prompt chain storage is not set up in this Supabase project. Create the chain tables here or connect the project that contains your Chucklesome chains."],
+    }));
+    const [models, rawSteps, rawInputs, rawOutputs, rawTypes, rawMix] = await Promise.all(reads);
+    const lookup = (values: Record<string, unknown>[]): Map<number, string> => new Map(values.map((value) => {
+      const row = record(value);
+      if (!row || typeof row.slug !== "string" || row.slug.length > 200) throw malformed();
+      return [idOf(row.id), slug(row.slug)];
+    }));
+    const inputs = lookup(rawInputs), outputs = lookup(rawOutputs), types = lookup(rawTypes);
+    const modelMap = new Map(models.map((model) => {
+      const row = record(model);
+      if (!row) throw malformed();
+      return [idOf(row.id), model];
+    }));
+    const counts = new Map<number, number>();
+    let invalidMix = false;
+    for (const value of rawMix) {
+      const row = record(value);
+      if (!row) throw malformed();
+      const flavorId = idOf(row.humor_flavor_id), count = Number(row.caption_count);
+      if (!Number.isSafeInteger(count) || count < 0 || count > 50) invalidMix = true;
+      else if (count) counts.set(flavorId, (counts.get(flavorId) ?? 0) + count);
+    }
+    const stepsByFlavor = new Map<number, Record<string, unknown>[]>();
+    const stepIds = new Set<number>();
+    for (const value of rawSteps) {
+      const row = record(value);
+      if (!row) throw malformed();
+      const id = idOf(row.id), flavorId = idOf(row.humor_flavor_id);
+      if (stepIds.has(id)) throw malformed();
+      stepIds.add(id);
+      const grouped = stepsByFlavor.get(flavorId) ?? [];
+      grouped.push(row);
+      stepsByFlavor.set(flavorId, grouped);
+    }
+    return flavors.sort((a, b) => a.id - b.id).map((flavor) => {
+      const issues: string[] = [];
+      if (!flavor.slug.trim() || flavor.slug !== flavor.slug.trim() || flavor.slug.length > 120 || /[\x00-\x1f]/.test(flavor.slug))
+        issues.push("Choose a nonempty flavor slug of up to 120 characters.");
+      if (invalidMix) issues.push("The humor mix contains an invalid caption count. Correct the mix before running chains.");
+      const captionCount = counts.get(flavor.id) ?? 1;
+      if (captionCount > 50) issues.push("This chain requests more than 50 captions per image.");
+      const rows = (stepsByFlavor.get(flavor.id) ?? []).sort((a, b) => {
+        const left = typeof a.order_by === "number" && Number.isFinite(a.order_by) ? a.order_by : Infinity;
+        const right = typeof b.order_by === "number" && Number.isFinite(b.order_by) ? b.order_by : Infinity;
+        return left - right || Number(a.id) - Number(b.id);
+      });
+      if (!rows.length || rows.length > 20) issues.push("A chain needs between 1 and 20 prompt steps.");
+      const steps = rows.map((row, index): PromptChainStep => {
+        const stepIssues: string[] = [];
+        const modelId = typeof row.llm_model_id === "number" && Number.isSafeInteger(row.llm_model_id) && row.llm_model_id > 0 ? row.llm_model_id : 0;
+        const model = modelMap.get(modelId);
+        if (!model || typeof model.provider_model_id !== "string" || !model.provider_model_id.trim())
+          stepIssues.push("Choose an available registered model.");
+        const inputType = inputs.get(typeof row.llm_input_type_id === "number" ? row.llm_input_type_id : NaN) ?? "missing";
+        const outputType = outputs.get(typeof row.llm_output_type_id === "number" ? row.llm_output_type_id : NaN) ?? "missing";
+        const stepType = types.get(typeof row.humor_flavor_step_type_id === "number" ? row.humor_flavor_step_type_id : NaN) ?? "missing";
+        if (!TEXT_INPUTS.has(inputType) && !IMAGE_INPUTS.has(inputType)) stepIssues.push("This input type is not supported by Nonchalant.");
+        if (!TEXT_OUTPUTS.has(outputType)) stepIssues.push("This output type is not supported by Nonchalant.");
+        if (!PROMPT_STEPS.has(stepType)) stepIssues.push("This step type is not supported by Nonchalant.");
+        const systemPrompt = typeof row.llm_system_prompt === "string" ? row.llm_system_prompt : "";
+        const userPrompt = typeof row.llm_user_prompt === "string" ? row.llm_user_prompt : "";
+        if ((row.llm_system_prompt !== null && typeof row.llm_system_prompt !== "string") ||
+          (row.llm_user_prompt !== null && typeof row.llm_user_prompt !== "string") ||
+          !`${systemPrompt}${userPrompt}`.trim() || systemPrompt.length + userPrompt.length > 64000)
+          stepIssues.push("Provide nonempty prompts totaling no more than 64,000 characters.");
+        for (const prompt of [systemPrompt, userPrompt]) {
+          for (const match of prompt.matchAll(/\{\{([^{}]+)\}\}/g)) {
+            const placeholder = match[1].trim();
+            if (!/^(image_description|additional_context|previous|input|step:\d+)$/.test(placeholder))
+              stepIssues.push("This prompt contains an unsupported placeholder.");
+            else if (placeholder.startsWith("step:") && (Number(placeholder.slice(5)) < 1 || Number(placeholder.slice(5)) > index))
+              stepIssues.push("This prompt refers to an unavailable earlier step.");
+          }
+        }
+        const rawTemperature = model?.is_temperature_supported ? row.llm_temperature : null;
+        let temperature: number | null = null;
+        if (rawTemperature !== null) {
+          if (typeof rawTemperature !== "number" || !Number.isFinite(rawTemperature) || rawTemperature < 0 || rawTemperature > 2)
+            stepIssues.push("Temperature must be between 0 and 2.");
+          else temperature = rawTemperature;
+        }
+        const order = typeof row.order_by === "number" && Number.isFinite(row.order_by) ? row.order_by : 0;
+        if (typeof row.order_by !== "number" || !Number.isFinite(row.order_by)) stepIssues.push("Choose a valid step order.");
+        const uniqueIssues = [...new Set(stepIssues)];
+        if (uniqueIssues.length) issues.push(`Step ${index + 1} needs attention.`);
+        return {
+          id: idOf(row.id), order, modelId,
+          systemPrompt: systemPrompt.slice(0, 64000), userPrompt: userPrompt.slice(0, 64000),
+          temperature, inputType, outputType, stepType, hidden: row.is_hidden === true, issues: uniqueIssues,
+        };
+      });
+      return { id: flavor.id, slug: flavor.slug.slice(0, 200), captionCount, inMix: counts.has(flavor.id), steps, issues };
     });
   }
   async getModel(token: string, id: number | string): Promise<RegistryModel> {
@@ -677,7 +829,7 @@ export class SupabaseRepository implements CaptionRepository {
     const flavorSlug = String(request.humorFlavorSlug ?? "").trim();
     if (
       explicitFlavor &&
-      (!flavorSlug || flavorSlug.length > 200 || /[\x00-\x1f]/.test(flavorSlug))
+      (!flavorSlug || flavorSlug.length > 120 || /[\x00-\x1f]/.test(flavorSlug))
     )
       throw new RepositoryError("Choose a valid humor flavor slug.");
     const mix = await this.rows<MixRow>(
@@ -728,9 +880,9 @@ export class SupabaseRepository implements CaptionRepository {
           422,
         );
     }
-    if (imageIds.length * flavors.length > 200)
+    if (imageIds.length * flavors.length > 40)
       throw new RepositoryError(
-        "A caption job supports at most 200 image/flavor tasks. Split this job.",
+        "A caption job supports at most 40 image/flavor tasks. Split this job.",
         413,
       );
     const [models, stepRows, inputRows, outputRows, typeRows] =

@@ -86,6 +86,29 @@ export interface CaptionFlavor {
   slug: string;
 }
 
+export interface PromptChainStep {
+  id: number;
+  order: number;
+  modelId: number;
+  systemPrompt: string;
+  userPrompt: string;
+  temperature: number | null;
+  inputType: string;
+  outputType: string;
+  stepType: string;
+  hidden: boolean;
+  issues: string[];
+}
+
+export interface PromptChain {
+  id: number;
+  slug: string;
+  captionCount: number;
+  inMix: boolean;
+  steps: PromptChainStep[];
+  issues: string[];
+}
+
 export interface PlannedStep {
   id: number;
   model: RegistryModel;
@@ -138,6 +161,7 @@ export interface CaptionRepository {
   verifyUser(token: string): Promise<SupabaseUser>;
   listProviders(token: string): Promise<RegistryProvider[]>;
   listModels(token: string): Promise<RegistryModel[]>;
+  listPromptChains(token: string): Promise<PromptChain[]>;
   getModel(token: string, id: number | string): Promise<RegistryModel>;
   createProvider(token: string, userId: string, input: unknown): Promise<RegistryProvider>;
   updateProvider(token: string, userId: string, id: number, input: unknown): Promise<RegistryProvider>;
