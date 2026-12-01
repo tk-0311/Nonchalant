@@ -177,12 +177,31 @@ export interface GenerationInput {
 }
 
 export const ADAPTERS: Record<Adapter, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  gemini: "Google Gemini",
-  xai: "xAI / Grok",
-  openai_compatible: "OpenAI-compatible",
+  openai: "OpenAI Responses",
+  anthropic: "Anthropic Messages",
+  gemini: "Gemini Generate Content",
+  xai: "xAI Chat Completions",
+  openai_compatible: "OpenAI-compatible Chat Completions",
 };
+
+export function defaultAdapterForProvider(provider: Provider | undefined): Adapter | "" {
+  if (provider?.connection) return provider.connection.adapter;
+  switch (provider?.name.toLowerCase().replace(/[^a-z0-9]/g, "")) {
+    case "openai": return "openai";
+    case "anthropic":
+    case "claude": return "anthropic";
+    case "google":
+    case "gemini":
+    case "googlegemini":
+    case "googleai":
+    case "googleaistudio":
+    case "googledeepmind": return "gemini";
+    case "xai":
+    case "grok":
+    case "xaigrok": return "xai";
+    default: return "";
+  }
+}
 
 export const TERMINAL = new Set<JobStatus>([
   "completed",

@@ -5,6 +5,7 @@ import {
   TERMINAL,
   configurationErrorText,
   configurationSettingNames,
+  defaultAdapterForProvider,
   isCancelled,
   outputText,
   pretty,
@@ -323,7 +324,7 @@ export function Connections({
   ) => Promise<void>;
 }) {
   const [providerId, setProviderId] = useState("");
-  const [adapter, setAdapter] = useState<Adapter>("openai");
+  const [adapter, setAdapter] = useState<Adapter | "">("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [error, setError] = useState("");
@@ -345,7 +346,7 @@ export function Connections({
   function choose(value: string, focus = false) {
     const provider = providers.find((item) => String(item.id) === value);
     setProviderId(value);
-    setAdapter(provider?.connection?.adapter ?? "openai");
+    setAdapter(defaultAdapterForProvider(provider));
     setBaseUrl(provider?.connection?.baseUrl ?? "");
     setApiKey("");
     setError("");
@@ -356,7 +357,7 @@ export function Connections({
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !selected || !apiKey.trim()) return;
+    if (busy || !selected || !adapter || !apiKey.trim()) return;
     setError("");
     try {
       await onSave(
@@ -414,15 +415,17 @@ export function Connections({
               ))}
             </select>
           </div>
-          <label htmlFor="adapter">API type</label>
+          <label htmlFor="adapter">API format</label>
           <div className="select-wrap">
             <select
               id="adapter"
               value={adapter}
               onChange={(event) => setAdapter(event.target.value as Adapter)}
-              disabled={busy}
+              disabled={busy || !selected}
+              aria-describedby="api-format-help"
               required
             >
+              <option value="">Choose an API format</option>
               {(Object.entries(ADAPTERS) as [Adapter, string][]).map(
                 ([value, label]) => (
                   <option key={value} value={value}>
@@ -432,6 +435,9 @@ export function Connections({
               )}
             </select>
           </div>
+          <p id="api-format-help" className="field-help">
+            Recognized providers select their format automatically. Choose a format for custom providers or to override the default.
+          </p>
           {adapter === "openai_compatible" && (
             <div>
               <label htmlFor="base-url">API base URL</label>
@@ -480,7 +486,7 @@ export function Connections({
             <button
               className="button primary"
               type="submit"
-              disabled={busy || !selected}
+              disabled={busy || !selected || !adapter}
               aria-busy={saving}
             >
               {saving ? "Saving…" : "Save connection"}

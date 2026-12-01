@@ -15,6 +15,7 @@ import {
 import type { Identity, JobDetail, Model, Provider } from "../client/types";
 import {
   configurationErrorText,
+  defaultAdapterForProvider,
   parsePublicConfig,
 } from "../client/types";
 
@@ -171,6 +172,20 @@ test("provider connection rendering escapes names and offers an empty password i
   assert.match(html, /id="api-key"[^>]*value=""/);
   assert.match(html, /abcd/);
   assert.match(html, /Save connection/);
+});
+
+test("connection formats follow recognized providers while preserving saved settings", () => {
+  const provider = (name: string): Provider => ({ id: 1, name, connection: null });
+  assert.equal(defaultAdapterForProvider(provider("OpenAI")), "openai");
+  assert.equal(defaultAdapterForProvider(provider("Anthropic")), "anthropic");
+  assert.equal(defaultAdapterForProvider(provider("Google (Gemini)")), "gemini");
+  assert.equal(defaultAdapterForProvider(provider("xAI / Grok")), "xai");
+  assert.equal(defaultAdapterForProvider(provider("Custom OpenAI Proxy")), "");
+  assert.equal(defaultAdapterForProvider(undefined), "");
+  assert.equal(defaultAdapterForProvider({
+    ...provider("OpenAI"),
+    connection: { adapter: "openai_compatible", baseUrl: "https://example.test/v1", hasKey: true },
+  }), "openai_compatible");
 });
 
 test("playground remains disabled until a model and configured connection are selected", () => {
