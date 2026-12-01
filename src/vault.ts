@@ -1,14 +1,14 @@
 import { isIP } from "node:net";
-import { HttpError, positiveId } from "./errors.js";
-import { validateCompatibleBaseUrl } from "./providers.js";
+import { HttpError, positiveId } from "./errors";
+import { validateCompatibleBaseUrl } from "./providers";
 import type {
   ProviderAdapter,
   ProviderConnection,
   RegistryProvider,
-} from "./contracts.js";
-import type { NonchalantConfig } from "./config.js";
-import type { Cipher } from "./crypto.js";
-import type { CredentialStore } from "./credentials.js";
+} from "./contracts";
+import type { NonchalantConfig } from "./config";
+import type { Cipher } from "./crypto";
+import type { CredentialStore } from "./credentials";
 
 export interface ProviderConnectionInput {
   adapter?: unknown;

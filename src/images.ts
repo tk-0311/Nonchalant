@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
-import { HttpError } from "./errors.js";
-import type { NonchalantConfig } from "./config.js";
-import type { GenerationImage, ImageSource } from "./contracts.js";
+import { HttpError } from "./errors";
+import type { NonchalantConfig } from "./config";
+import type { GenerationImage, ImageSource } from "./contracts";
 
 function mimeFor(bytes: Buffer): GenerationImage["mimeType"] | null {
   if (

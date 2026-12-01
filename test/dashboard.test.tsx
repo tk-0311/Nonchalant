@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import App from "../client/App";
 import {
   AccessView,
   AuthView,
@@ -60,6 +61,12 @@ const job: JobDetail = {
   ],
   output: "<img src=x onerror=alert(1)>",
 };
+
+test("the Next.js client dashboard renders its initial shell without browser globals", () => {
+  const html = renderToStaticMarkup(<App />);
+  assert.match(html, /Nonchalant/);
+  assert.ok(!html.includes("undefined"));
+});
 
 test("React sign-in and admin setup retain usable forms and account identification", () => {
   const auth = renderToStaticMarkup(

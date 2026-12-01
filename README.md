@@ -1,8 +1,8 @@
 # Nonchalant
 
-A separate backend and local admin dashboard for Chucklesome. It manages provider credentials, runs text/image prompt steps, exposes caption-job endpoints, and saves private captions back to the existing database using the signed-in user's JWT.
+A Next.js application with an admin dashboard and generation API for Chucklesome. It manages provider credentials, runs text/image prompt steps, exposes caption-job endpoints, and saves private captions back to the existing database using the signed-in user's JWT.
 
-The dashboard is React written in TSX, and the backend is TypeScript with strict type checking. `client/App.tsx` owns the workspace, `client/components.tsx` contains its forms and views, and `src/*.ts` contains the backend. Vite bundles the browser app into `dist/client`; TypeScript compiles the Node.js server into `dist/server`.
+The application uses Next.js 16.4.6 App Router, React and TypeScript with strict type checking. `app/layout.tsx` and `app/page.tsx` provide the application shell. `client/App.tsx` is the client component that owns the workspace, and `client/components.tsx` contains its forms and views. Next.js Route Handlers under `app/` pass API requests to the existing `src/app.ts` backend through `src/runtime.ts`; the provider, encryption and job services remain server code in `src/`. Next.js builds both the dashboard and its Node.js API routes into `.next/`.
 
 This is a new implementation of the core generation API. It is not the original unavailable Nonchalant source, and it does not implement that service's image-upload/import/S3 pipeline or every specialized humor step.
 
@@ -16,9 +16,9 @@ npm run setup
 npm run dev
 ```
 
-The development command rebuilds the React dashboard when TSX/CSS changes and restarts the backend when its TypeScript source or `.env.local` changes. Refresh the browser after a dashboard rebuild. For a production-style local run, use `npm run build` followed by `npm start`.
+`npm run dev` starts the Next.js development server on `127.0.0.1:4010`, with Fast Refresh for dashboard changes and development recompilation for API routes. Restart it after changing backend environment settings. For a production-style local run, use `npm run build` followed by `npm start`; the production server uses the same host and port. Run only one server on port 4010 at a time.
 
-`npm run setup` creates an ignored `.env.local` and generates a stable encryption key without printing it. It leaves existing settings unchanged. Configure `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` with the same public values as your personal Chucklesome instance. The local checkout prepared in this session already has those public values configured for project `kqamlprouxiccpdlzhnv`; no provider credentials or admin access were copied.
+`npm run setup` creates an ignored `.env.local` and generates a stable encryption key without printing it. It leaves existing settings unchanged. Next.js loads `.env.local` for the backend automatically. Configure `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` with the same public values as the existing Funnybone/Chucklesome project, `kqamlprouxiccpdlzhnv`. The framework migration preserves existing `.env.local`, `.data` and encryption keys.
 
 1. Open http://localhost:4010 and sign in with your existing Supabase account.
 2. Sign in with an account whose `public.profiles.is_superadmin` is `true`. Supabase protects that flag from ordinary users changing it. Other users can sign in and see their account UUID, but cannot manage credentials or generate captions. The former `NONCHALANT_ADMIN_USER_IDS` environment setting is no longer used.
@@ -40,6 +40,7 @@ The configured Funnybone project has the [provider credential migration](supabas
 - Jobs retain the initiating JWT encrypted so local processing can continue after the browser closes. Expired or invalid sessions stop processing; sign in and explicitly retry to supply a fresh token. Refresh tokens are never saved by the backend.
 - Add and rotate all provider keys through **Provider connections**. Provider environment variables and local SQLite/Redis credential records are no longer used as fallbacks. An unavailable Supabase database fails the operation instead of silently using an old key.
 - OpenAI-compatible services require an explicit HTTPS base URL and its exact hostname in `COMPATIBLE_API_HOSTS`. Trusted image download hosts must be listed in `IMAGE_ALLOWED_HOSTS`. The configured Supabase project's `/storage/v1/object/` URLs are also accepted. Redirects, IP-address endpoints, and arbitrary generation-request endpoints are rejected.
+- `proxy.ts` sets a per-request nonce in the dashboard's Content Security Policy. The dashboard page is dynamically rendered so its scripts can use that nonce.
 
 ## Connect a local Chucklesome instance
 
@@ -79,7 +80,9 @@ Captions are saved privately with audit IDs and deterministic caption UUIDs, the
 
 ## Job reliability
 
-Local jobs, encrypted initiating access tokens and execution checkpoints persist in `.data/nonchalant.sqlite`. Provider credentials persist in Supabase. A local recovery timer resumes queued work. Owner-scoped job lookups prevent another user from reading results. Stored leases are renewed and serialize saves across workers.
+Local jobs, encrypted initiating access tokens and execution checkpoints persist in `.data/nonchalant.sqlite`. Provider credentials persist in Supabase. On local server startup, `instrumentation.ts` initializes storage and queue recovery before HTTP requests arrive. Build execution does not initialize the service, and Vercel initializes it lazily when an API request arrives. One shared storage handle survives development hot reloads, while each refreshed API module initializes its own service. Restart the development server after changing the local data directory or Redis connection settings.
+
+Locally, one recovery timer runs every two seconds and calls the latest service instance to resume queued work. API requests also schedule recovery through Next.js `after()`, which keeps processing attached to the request lifecycle after a response is sent. Vercel uses request-driven recovery and the optional cron endpoint instead of a timer. Owner-scoped job lookups prevent another user from reading results. Stored leases are renewed and serialize saves across workers.
 
 Each successful model response is checkpointed before caption persistence. A failed caption save can be retried without another model call. Invalid final output requires an explicit retry that regenerates only the final response and can incur another provider charge. An interrupted in-flight provider call also requires explicit retry because the provider may already have charged for it. Provider calls are not automatically retried. A process killed before checkpointing its response cannot guarantee exactly-once provider billing.
 
@@ -87,17 +90,17 @@ Caption records use deterministic IDs; retry repairs partial caption/study-link 
 
 ## Deploy to Vercel later
 
-No deployment was performed. `api/index.ts` and `vercel.json` provide the Node.js 24 entry point, routing and a 300-second function budget. The same web application runs locally and on Vercel; Vercel serves `dist/client` and compiles the TypeScript function entry point.
+No deployment was performed. Vercel uses its native Next.js framework support. Route Handlers run in the Node.js runtime with a 300-second function budget. The same Next.js application serves the dashboard and API locally and on Vercel; no separate Vite build, custom Node server or `api/index.ts` entry point is needed.
 
 Before deploying:
 
 1. Provision an Upstash Redis database and set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` as Vercel server secrets. SQLite and Vercel's temporary filesystem are not durable production storage; the app refuses to start in Vercel without Redis.
 2. Add the existing Supabase public settings, the same stable `NONCHALANT_ENCRYPTION_KEY`, and allowed Chucklesome origins to Vercel's environment. Do not prefix the encryption secret with `NEXT_PUBLIC_`. Provider keys are already stored encrypted in Supabase; deployments must share the same encryption key to decrypt them.
-3. Import this directory as a standalone Vercel project. Install with `npm ci` and build with `npm run build`. Run a Preview deployment before pointing Chucklesome at it.
+3. Import this directory as a standalone Vercel project using the Next.js framework preset. Install with `npm ci` and build with `npm run build`. Run a Preview deployment before pointing Chucklesome at it.
 4. Add the deployed dashboard origin to Supabase's OAuth redirects if using Google sign-in. Set Chucklesome's API base URL only after verifying authenticated generation and persistence against the intended environment.
 5. For unattended recovery of jobs longer than one function invocation, configure a scheduler to call `/api/cron` with `Authorization: Bearer <CRON_SECRET>`. A Vercel Cron example is in `vercel.cron.example.json`; its once-per-minute schedule requires a plan that supports that frequency. The default deployment does not silently enable a paid scheduling feature. Without a recovery schedule, polling a job resumes it, but a long job can pause after its function budget if the browser is closed.
 
-Vercel uses [`waitUntil`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package#waituntil) to extend processing after accepting a job, while Redis keeps state across invocations. All tasks remain bounded by the configured function duration. The production adapter and Redis command contract are covered by mocked tests; actual Vercel deployment and real Redis integration are intentionally deferred.
+Route Handlers use Next.js [`after()`](https://nextjs.org/docs/app/api-reference/functions/after) to continue processing after accepting a job, while Redis keeps state across invocations. All tasks remain bounded by the configured function duration. The Redis command contract is covered by mocked tests; actual Vercel deployment and real Redis integration are deferred.
 
 ## Checks
 
@@ -107,6 +110,6 @@ npm run typecheck
 npm run build
 ```
 
-Tests cover mocked provider calls, encrypted Supabase credential persistence and rotation, authenticated requests, superadmin revocation, job ownership, idempotency, checkpoints/retry behavior, durable local storage, serialized leases, safe API responses, Vercel production configuration, and React form/output rendering. Existing backend regression tests run through the TypeScript loader. `npm run typecheck` checks both browser and backend application code in strict mode, and `npm run build` repeats those checks before producing deployable assets. Tests do not call paid models or write to the live Supabase database. A real signed-in generation still requires your account and provider key.
+Tests cover mocked provider calls, encrypted Supabase credential persistence and rotation, authenticated requests, superadmin revocation, job ownership, idempotency, checkpoints/retry behavior, durable local storage, serialized leases, safe API responses, Vercel production configuration, and React form/output rendering. Existing backend regression tests run through the TypeScript loader. A unified strict `tsconfig.json` covers the Next.js application, dashboard, API services and scripts. `npm run typecheck` checks those TypeScript sources, and `npm run build` produces the Next.js application. Automated checks do not call paid models or write to the live Supabase database. A real signed-in generation still requires your account and provider key.
 
-The Supabase JavaScript SDK is pinned to version 2.78.0 and bundled from its npm package. React and React DOM are pinned to version 19.3.1. Backend provider calls use native `fetch`. See `THIRD_PARTY_NOTICES.md` for the Supabase license notice retained from the previous vendored bundle.
+Next.js is pinned to version 16.4.6. The Supabase JavaScript SDK is pinned to version 2.78.0 and bundled from its npm package. React and React DOM are pinned to version 19.3.1. Backend provider calls use native `fetch`. See `THIRD_PARTY_NOTICES.md` for the Supabase license notice retained from the previous vendored bundle.

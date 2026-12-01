@@ -4,14 +4,14 @@ import type {
   GenerationOptions,
   GenerationResult,
   ProviderAdapter,
-} from "./contracts.js";
+} from "./contracts";
 
 export type {
   GenerationInput,
   GenerationOptions,
   GenerationResult,
   ProviderAdapter,
-} from "./contracts.js";
+} from "./contracts";
 
 interface ProviderErrorOptions {
   status?: number;

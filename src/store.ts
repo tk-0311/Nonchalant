@@ -1,9 +1,9 @@
 import { mkdirSync, chmodSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { HttpError } from "./errors.js";
+import { HttpError } from "./errors";
 import type { DatabaseSync } from "node:sqlite";
-import type { NonchalantConfig } from "./config.js";
+import type { NonchalantConfig } from "./config";
 
 export interface StoreOptions {
   nx?: boolean;

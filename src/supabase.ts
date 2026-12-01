@@ -9,7 +9,7 @@ import type {
   RegistryModel,
   RegistryProvider,
   SupabaseUser,
-} from "./contracts.js";
+} from "./contracts";
 
 export type {
   CaptionPlan,
@@ -19,7 +19,7 @@ export type {
   RegistryModel,
   RegistryProvider,
   SupabaseUser,
-} from "./contracts.js";
+} from "./contracts";
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 interface RequestOptions {

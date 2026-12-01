@@ -1,7 +1,7 @@
-import { HttpError, positiveId, UUID } from "./errors.js";
-import { SupabaseRepository } from "./supabase.js";
-import { isAdapter } from "./vault.js";
-import type { SavedProviderRecord } from "./vault.js";
+import { HttpError, positiveId, UUID } from "./errors";
+import { SupabaseRepository } from "./supabase";
+import { isAdapter } from "./vault";
+import type { SavedProviderRecord } from "./vault";
 
 export interface CredentialStore {
   isAdmin(token: string, userId: string): Promise<boolean>;

@@ -381,6 +381,31 @@ test("an unconfigured local app can serve setup and health without contacting Su
   assert.equal(response.status, 503);
 });
 
+test("native route paths ignore the removed Vercel query-string routing override", async (t) => {
+  const f = await fixture(t);
+  const app = await createApp(f.config, f);
+  const response = await app.handle(new Request("http://localhost:4010/health?route=/api/providers"));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).name, "Nonchalant");
+  const unsupported = await app.handle(new Request("http://localhost:4010/api/unknown?route=/health"));
+  assert.equal(unsupported.status, 404);
+});
+
+test("same-origin CORS uses the browser-facing Host when Next normalizes its internal URL", async (t) => {
+  const f = await fixture(t);
+  const app = await createApp(f.config, f);
+  const request = (origin) => new Request("http://localhost:4011/api/providers/1/key", {
+    method: "OPTIONS",
+    headers: { Host: "127.0.0.1:4011", Origin: origin },
+  });
+  const allowed = await app.handle(request("http://127.0.0.1:4011"));
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:4011");
+  const blocked = await app.handle(request("https://untrusted.example"));
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers.get("Access-Control-Allow-Origin"), null);
+});
+
 test("API verifies users, rejects nonadmins and CORS, and returns only masked key status", async (t) => {
   const f = await fixture(t);
   const app = await createApp(f.config, f);

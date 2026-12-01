@@ -1,27 +1,18 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { HttpError, UUID, positiveId, isStatusError } from "./errors.js";
-import { createStore } from "./store.js";
-import { loadCipher } from "./crypto.js";
-import { SupabaseRepository } from "./supabase.js";
-import { ProviderVault } from "./vault.js";
-import { SupabaseCredentialStore } from "./credentials.js";
-import { JobService, publicJob, TERMINAL } from "./jobs.js";
-import type { JobRecord, GenerationFunction } from "./jobs.js";
-import type { NonchalantConfig } from "./config.js";
-import type { Storage } from "./store.js";
-import type { Cipher } from "./crypto.js";
-import type { Vault } from "./vault.js";
-import type { CaptionRepository } from "./contracts.js";
+import { HttpError, UUID, positiveId, isStatusError } from "./errors";
+import { createStore } from "./store";
+import { loadCipher } from "./crypto";
+import { SupabaseRepository } from "./supabase";
+import { ProviderVault } from "./vault";
+import { SupabaseCredentialStore } from "./credentials";
+import { JobService, publicJob, TERMINAL } from "./jobs";
+import type { JobRecord, GenerationFunction } from "./jobs";
+import type { NonchalantConfig } from "./config";
+import type { Storage } from "./store";
+import type { Cipher } from "./crypto";
+import type { Vault } from "./vault";
+import type { CaptionRepository } from "./contracts";
 
-const publicDir = path.resolve(process.cwd(), "dist/client");
-const types: Record<string, string | undefined> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-};
 const json = (value: unknown, status = 200): Response =>
   new Response(JSON.stringify(value), {
     status,
@@ -112,6 +103,20 @@ function isSecretEqual(
   return aa.length > 0 && aa.length === bb.length && timingSafeEqual(aa, bb);
 }
 
+function requestOrigin(request: Request): string {
+  const url = new URL(request.url);
+  // Next may use localhost internally even when the browser uses 127.0.0.1.
+  const host = request.headers.get("host");
+  if (host) {
+    try {
+      const external = new URL(`${url.protocol}//${host}`);
+      if (external.host.toLowerCase() === host.toLowerCase())
+        return external.origin;
+    } catch { /* Fall back to the validated request URL. */ }
+  }
+  return url.origin;
+}
+
 export type Schedule = (promise: Promise<unknown>) => void;
 export interface AppDependencies {
   store?: Storage;
@@ -182,7 +187,7 @@ export async function createApp(
     schedule: Schedule,
   ): Promise<Response> {
     const url = new URL(request.url);
-    const pathname = url.searchParams.get("route") || url.pathname;
+    const pathname = url.pathname;
     const method = request.method;
     if (method === "GET" && pathname === "/health")
       return json({
@@ -389,26 +394,6 @@ export async function createApp(
         return json(publicJob(job));
       }
     }
-    if (
-      method === "GET" &&
-      !pathname.startsWith("/api/") &&
-      !pathname.startsWith("/pipeline/")
-    ) {
-      const filename = path.resolve(
-        publicDir,
-        `.${pathname === "/" ? "/index.html" : pathname}`,
-      );
-      const base = path.resolve(publicDir) + path.sep;
-      if (!filename.startsWith(base) || !types[path.extname(filename)])
-        throw new HttpError(404, "Not found.");
-      try {
-        return new Response(new Uint8Array(await readFile(filename)), {
-          headers: { "Content-Type": types[path.extname(filename)]! },
-        });
-      } catch {
-        throw new HttpError(404, "Not found.");
-      }
-    }
     throw new HttpError(
       404,
       "This endpoint is not implemented by this Nonchalant app.",
@@ -424,7 +409,7 @@ export async function createApp(
     }: HandleOptions = {},
   ): Promise<Response> {
     const origin = request.headers.get("origin");
-    const ownOrigin = new URL(request.url).origin;
+    const ownOrigin = requestOrigin(request);
     const allowed =
       !origin || origin === ownOrigin || config.allowedOrigins.includes(origin);
     let response: Response;

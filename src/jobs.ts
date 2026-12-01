@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { HttpError, isStatusError } from "./errors.js";
-import { withLock } from "./store.js";
-import { generateText } from "./providers.js";
-import { loadImage } from "./images.js";
-import type { NonchalantConfig } from "./config.js";
-import type { Cipher } from "./crypto.js";
-import type { Storage, LockResult } from "./store.js";
-import type { Vault } from "./vault.js";
+import { HttpError, isStatusError } from "./errors";
+import { withLock } from "./store";
+import { generateText } from "./providers";
+import { loadImage } from "./images";
+import type { NonchalantConfig } from "./config";
+import type { Cipher } from "./crypto";
+import type { Storage, LockResult } from "./store";
+import type { Vault } from "./vault";
 import type {
   RegistryProvider,
   RegistryModel,
@@ -15,7 +15,7 @@ import type {
   GenerationInput,
   GenerationOptions,
   GenerationImage,
-} from "./contracts.js";
+} from "./contracts";
 
 export type JobStatus =
   | "queued"

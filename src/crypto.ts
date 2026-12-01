@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile, chmod } from "node:fs/promises";
 import path from "node:path";
-import type { NonchalantConfig } from "./config.js";
+import type { NonchalantConfig } from "./config";
 
 export interface Cipher {
   seal(value: unknown, context: string): string;

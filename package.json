@@ -7,25 +7,25 @@
     "node": "24.x"
   },
   "scripts": {
-    "dev": "node --import tsx scripts/dev.ts",
-    "start": "node --env-file-if-exists=.env.local dist/server/src/server.js",
+    "dev": "next dev --hostname 127.0.0.1 --port 4010",
+    "start": "next start --hostname 127.0.0.1 --port 4010",
     "test": "node --import tsx --test test/*.test.js test/*.test.tsx",
-    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.json",
-    "build": "node --import tsx scripts/build.ts",
+    "typecheck": "next typegen && tsc --noEmit",
+    "build": "next build",
     "setup": "node --import tsx scripts/setup.ts"
   },
   "dependencies": {
-    "@vercel/functions": "3.12.0",
     "@supabase/supabase-js": "2.78.0",
+    "next": "16.4.6",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1"
   },
   "devDependencies": {
     "@types/node": "24.12.0",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "tsx": "4.23.15",
-    "typescript": "5.9.3",
-    "vite": "8.4.0"
+    "typescript": "5.9.3"
   }
 }

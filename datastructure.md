@@ -1,6 +1,6 @@
 # Nonchalant data contract
 
-Prepared **2026-11-30** from local Chucklesome generated types and application callers, updated **2026-12-01** for Supabase provider credential storage. The credential table, protected profile flag, and credential access policies are checked against the live Funnybone project. Caption and study contracts remain source-derived.
+Prepared **2026-11-30** from local Chucklesome generated types and application callers, updated **2026-12-01** for Supabase provider credential storage and the Next.js App Router migration. The credential table, protected profile flag, and credential access policies are checked against the live Funnybone project. Caption and study contracts remain source-derived. The framework migration does not change Supabase schema or stored data.
 
 Default local project: Funnybone `kqamlprouxiccpdlzhnv`, shared with the existing Model Registry and Chucklesome. It is separate from Prompt Studio's `apbmaxmpvkaltywewlsh` project. The backend can be configured for another matching schema using public project settings and that project's valid user JWTs, after applying the provider credential migration.
 
@@ -15,7 +15,7 @@ Default local project: Funnybone `kqamlprouxiccpdlzhnv`, shared with the existin
 
 Exact select fields, bounds, and accepted slugs are defined in `src/supabase.ts`. Missing schema or permissions produce explicit errors. The app does not create missing tables or invent catalog rows.
 
-The application was converted to TypeScript/React TSX on **2026-12-01**. This changes source/build tooling only; database shapes, encryption envelopes, job records, audit behavior, authorization and existing `.data` files remain compatible. No live database verification or mutation was performed as part of that conversion.
+The application uses Next.js 16.4.6 App Router with strict TypeScript. `app/page.tsx` renders the React dashboard in `client/App.tsx`, while Node.js Route Handlers for `/api/*`, `/pipeline/*`, `/health` and `/config` delegate to `src/app.ts` through `src/runtime.ts`. `proxy.ts` sets a per-request Content Security Policy nonce, and the dashboard page is dynamically rendered to use it. The framework change preserves database shapes, encryption envelopes, job records, audit behavior, authorization, `.env.local` and existing `.data` files. The existing `NONCHALANT_ENCRYPTION_KEY` is unchanged. No Supabase migration is needed for the framework change.
 
 ## Existing Supabase writes from end-user generation
 
@@ -36,5 +36,9 @@ The backend encrypts and decrypts using `NONCHALANT_ENCRYPTION_KEY`; associated 
 Local SQLite tables (`.data/nonchalant.sqlite`) contain private key/value records, owner-scoped job indexes, and a queue. Records hold encrypted initiating access tokens, immutable prompt/model/endpoint snapshots, response checkpoints, progress and bounded errors. Provider credentials are stored in Supabase and are not cached here. Job-token encryption is AES-256-GCM with context binding. The local encryption key is a server environment secret or protected local key file.
 
 For future Vercel deployment, Upstash Redis stores the same records under a project-specific namespace, with sorted job/queue indexes and atomic lease/counter commands. It is configured explicitly and has not been provisioned or contacted during tests. Redis access tokens remain server-only.
+
+At local server startup, `instrumentation.ts` calls `src/runtime.startLocalRecovery()` to initialize shared storage and a two-second recovery timer before HTTP requests arrive. Its registration runs only in the Node.js runtime and skips both Vercel and the production-build phase, so builds do not initialize the backend. Service initialization remains lazy on Vercel. Module-local initialization is refreshed by Next.js development hot reloads, while one globally shared storage handle and one recovery timer are retained. The local timer calls the latest service getter; changing storage configuration requires restarting the development server. Each API request also registers queued-work recovery through Next.js `after()`, which schedules processing after the response.
+
+Vercel does not run the local recovery timer. Its Route Handlers use a 300-second maximum duration, and `/api/cron` remains available for an external recovery schedule when no browser is polling. The framework and function lifecycle do not make SQLite durable on Vercel; Redis is still required there.
 
 Job ownership and the caller's protected Supabase superadmin profile protect all state APIs. These permissions do not grant caption or study access; database RLS must separately authorize the same user. Job requests are idempotent per project/user/request UUID. Intermediate outputs are checkpointed; saved token expiry can stop long-running jobs until the user explicitly retries with a new verified token.

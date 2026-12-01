@@ -81,7 +81,8 @@ export function loadConfig(
     publishableKey,
     configured: Boolean(supabaseUrl && publishableKey),
     encryptionKey,
-    dataDir: path.resolve(env.NONCHALANT_DATA_DIR || ".data"),
+    // Mutable local data is provisioned at runtime and must not be bundled.
+    dataDir: path.resolve(/* turbopackIgnore: true */ env.NONCHALANT_DATA_DIR || ".data"),
     allowedOrigins: list("ALLOWED_ORIGINS"),
     imageHosts: list("IMAGE_ALLOWED_HOSTS"),
     compatibleHosts: list("COMPATIBLE_API_HOSTS"),
