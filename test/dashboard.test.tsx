@@ -234,3 +234,29 @@ test("job rendering escapes output and keeps explicit retry and progress control
   assert.match(result, /Retry failed work/);
   assert.match(result, /aria-label="Job progress"/);
 });
+
+test("standalone run history shows revision and escaped per-step traces with measured usage", () => {
+  const chainJob: JobDetail = {
+    ...job, kind: "chain", chain: { id: "chain-1", name: "My <chain>", revision: 4 },
+    tasks: [{ ...job.tasks[0], steps: [{
+      stepId: "step-1", name: "Write <ideas>", modelId: 2, modelName: "Writer", providerName: "OpenAI",
+      status: "failed", systemPrompt: "<system>", userPrompt: "Use input", output: "<script>unsafe</script>",
+      error: "Invalid JSON output", startedAt: "2026-12-01T12:00:00Z", completedAt: "2026-12-01T12:00:01Z",
+      durationMs: 1000, usage: { inputTokens: 20, outputTokens: 10 },
+    }] }],
+  };
+  const history = renderToStaticMarkup(<Jobs jobs={[chainJob]} busy={false} onSelect={() => {}} />);
+  assert.match(history, /My &lt;chain&gt;/);
+  assert.match(history, /Revision 4/);
+  const html = renderToStaticMarkup(<JobResult jobId={chainJob.jobId} job={chainJob} busy={false}
+    paused={false} pollMessage="" retryError="" resultRef={{ current: null }} onResume={() => {}} onRetry={() => {}} />);
+  assert.match(html, /Step execution history/);
+  assert.match(html, /Step 1: Write &lt;ideas&gt;/);
+  assert.match(html, /1000 ms/);
+  assert.match(html, /Input tokens/);
+  assert.match(html, /20/);
+  assert.match(html, /Invalid JSON output/);
+  assert.match(html, /&lt;script&gt;unsafe&lt;\/script&gt;/);
+  assert.ok(!html.includes("<script>"));
+  assert.match(html, /Rendered system prompt/);
+});

@@ -1,3 +1,6 @@
+import type { ChainStepTrace } from "../shared/chains";
+export type { ChainDefinition, ChainInput, ChainRunInput, ChainStepDefinition, ChainPreview, ChainPreviewStep, ChainImage, ChainStepTrace } from "../shared/chains";
+
 export type View = "connections" | "registry" | "chains" | "jobs";
 export type Adapter =
   | "openai"
@@ -134,7 +137,8 @@ export interface JobProgress {
 
 export interface JobSummary {
   jobId: string;
-  kind: "test" | "caption";
+  kind: "test" | "caption" | "chain";
+  chain?: { id: string; name: string; revision: number };
   status: JobStatus;
   createdAt: string;
   progress: JobProgress;
@@ -150,6 +154,7 @@ export interface JobTask {
   captionIds: string[];
   error: string | null;
   output?: unknown;
+  steps?: ChainStepTrace[];
 }
 
 export interface JobDetail extends JobSummary {

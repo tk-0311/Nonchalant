@@ -25,7 +25,10 @@ import {
 } from "./types";
 import type {
   CatalogResponse,
-  CaptionGenerationInput,
+  ChainDefinition,
+  ChainInput,
+  ChainRunInput,
+  ChainPreview,
   Identity,
   JobDetail,
   JobSummary,
@@ -35,14 +38,13 @@ import type {
   ModelInput,
   Provider,
   ProviderInput,
-  PromptChain,
   PublicConfig,
   SavedModelResponse,
   SavedProviderResponse,
   View,
 } from "./types";
 
-type Operation = "refresh" | "save" | "registry" | "generate" | "retry" | "signout";
+type Operation = "refresh" | "save" | "registry" | "chain-save" | "chain-preview" | "generate" | "retry" | "signout";
 const TITLES: Record<View, [string, string]> = {
   connections: [
     "Provider connections",
@@ -54,7 +56,7 @@ const TITLES: Record<View, [string, string]> = {
   ],
   chains: [
     "Prompt chains",
-    "Explore your humor flavors and run their steps on study images.",
+    "Build reusable steps, preview your inputs and inspect every run.",
   ],
   jobs: [
     "Generation jobs",
@@ -77,7 +79,7 @@ export default function App() {
   const [identity, setIdentityState] = useState<Identity | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [models, setModels] = useState<Model[]>([]);
-  const [chains, setChains] = useState<PromptChain[]>([]);
+  const [chains, setChains] = useState<ChainDefinition[]>([]);
   const [chainError, setChainError] = useState("");
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [view, setView] = useState<View>("connections");
@@ -152,7 +154,7 @@ export default function App() {
     const [catalog, history, chainCatalog] = await Promise.all([
       api<CatalogResponse>("/api/providers"),
       api<{ jobs: JobSummary[] }>("/api/jobs"),
-      api<{ chains: PromptChain[] }>("/api/prompt-chains").then(
+      api<{ chains: ChainDefinition[] }>("/api/chains").then(
         (data) => ({ data, error: "" }),
         (failure: unknown) => {
           if (isCancelled(failure)) throw failure;
@@ -601,10 +603,38 @@ export default function App() {
     resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  async function runChain(input: CaptionGenerationInput, idempotencyKey: string) {
+  async function saveChain(id: string | null, input: ChainInput, onConfirmed: () => void) {
+    const operationToken = beginOperation("chain-save");
+    try {
+      const result = await api<{ saved: boolean; chain: ChainDefinition }>(id ? `/api/chains/${encodeURIComponent(id)}` : "/api/chains", {
+        method: id ? "PUT" : "POST", body: input,
+      });
+      const chain = result.chain;
+      if (!result.saved || !chain || typeof chain.id !== "string" || !Number.isSafeInteger(chain.revision) ||
+        chain.revision < 1 || !Array.isArray(chain.steps) || (id !== null && id !== chain.id))
+        throw new Error("The backend did not confirm this chain save. Refresh before saving again.");
+      setChains((current) => [...current.filter((item) => item.id !== chain.id), chain]);
+      onConfirmed();
+      setToast("Chain saved.");
+      try { await refreshWorkspace(); }
+      catch (failure) { if (!isCancelled(failure)) setWorkspaceError("The chain was saved, but the workspace could not refresh. Use Refresh to reload it."); }
+    } finally { await finishOperation(operationToken); }
+  }
+
+  async function previewChain(id: string, input: ChainRunInput) {
+    const operationToken = beginOperation("chain-preview");
+    try {
+      const preview = await api<ChainPreview>(`/api/chains/${encodeURIComponent(id)}/preview`, { method: "POST", body: input });
+      if (preview.chainId !== id || !Array.isArray(preview.steps) || !Array.isArray(preview.issues))
+        throw new Error("The backend returned an unexpected chain preview.");
+      return preview;
+    } finally { await finishOperation(operationToken); }
+  }
+
+  async function runChain(id: string, input: ChainRunInput, idempotencyKey: string) {
     const token = beginOperation("generate");
     try {
-      const result = await api<{ jobId: string }>("/pipeline/generate-captions", {
+      const result = await api<{ jobId: string }>(`/api/chains/${encodeURIComponent(id)}/runs`, {
         method: "POST",
         body: input,
         headers: { "Idempotency-Key": idempotencyKey },
@@ -615,7 +645,7 @@ export default function App() {
           "The backend did not return a job ID. Check Jobs before submitting the chain again.",
         );
       selectJob(result.jobId);
-      setToast("Caption chain queued.");
+      setToast("Chain queued.");
     } finally {
       await finishOperation(token);
     }
@@ -787,6 +817,8 @@ export default function App() {
                   busy={busy || Boolean(chainError)}
                   submitting={operation === "generate"}
                   onRun={runChain}
+                  onSave={saveChain}
+                  onPreview={previewChain}
                 />
               </section>
               <section hidden={view !== "registry"}>

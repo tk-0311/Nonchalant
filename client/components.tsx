@@ -562,7 +562,7 @@ export function Jobs({
         <div className="registry-heading">
           <div>
             <h2>Generation history</h2>
-            <p>Your recent test and caption jobs.</p>
+            <p>Your recent chain runs and generation jobs.</p>
           </div>
           <span className="subtle-label">Your account’s jobs</span>
         </div>
@@ -588,7 +588,8 @@ export function Jobs({
                     <td className="id-cell" title={job.jobId}>
                       {job.jobId.slice(0, 8)}
                     </td>
-                    <td>{job.kind === "caption" ? "Caption" : "Text test"}</td>
+                    <td>{job.kind === "chain" ? <><strong>{job.chain?.name || "Prompt chain"}</strong><br />
+                      <span className="subtle-label">Revision {job.chain?.revision ?? "—"}</span></> : job.kind === "caption" ? "Caption" : "Text test"}</td>
                     <td>
                       <StatusPill status={job.status} />
                     </td>
@@ -627,7 +628,7 @@ export function Jobs({
           <div className="empty-state">
             <span aria-hidden="true">▤</span>
             <h3>No jobs yet</h3>
-            <p>Run a prompt chain on a study image to create your first job.</p>
+            <p>Run a prompt chain with text or an image to create your first job.</p>
           </div>
         )}
       </article>
@@ -683,9 +684,10 @@ export function JobResult({
         <div>
           <span className="eyebrow">GENERATION DETAILS</span>
           <h2>
-            Job response <StatusPill status={status} />
+            {job?.kind === "chain" ? "Chain run" : "Job response"} <StatusPill status={status} />
           </h2>
           <code>{jobId}</code>
+          {job?.chain && <p className="field-help">{job.chain.name} · Revision {job.chain.revision}</p>}
         </div>
         <div className="result-actions">
           {paused && !done && (
@@ -740,6 +742,22 @@ export function JobResult({
         />
       </div>
       <InlineError text={error} />
+      {job?.tasks.some((task) => task.steps?.length) && <section className="chain-step-traces" aria-label="Step execution history">
+        <h3>Step execution history</h3>
+        {job.tasks.flatMap((task, taskIndex) => (task.steps || []).map((step, index) => <details
+          className="chain-step-trace" key={taskIndex + ":" + step.stepId} open={step.status === "failed"}>
+          <summary><span><strong>Step {index + 1}: {step.name}</strong><span className="subtle-label">{step.modelName} · {step.providerName}</span></span>
+            <span className={"status-pill " + step.status}>{pretty(step.status)}</span></summary>
+          <dl className="prompt-chain-step-meta"><div><dt>Duration</dt><dd>{step.durationMs === null ? "Not reported" : step.durationMs + " ms"}</dd></div>
+            <div><dt>Input tokens</dt><dd>{step.usage?.inputTokens ?? "Not reported"}</dd></div>
+            <div><dt>Output tokens</dt><dd>{step.usage?.outputTokens ?? "Not reported"}</dd></div></dl>
+          {step.status === "skipped" && <p className="field-help">Reused a cached or saved image description without a provider request.</p>}
+          {step.error && <InlineError text={step.error} />}
+          <h4>Rendered system prompt</h4><pre>{step.systemPrompt ?? "Not rendered yet"}</pre>
+          <h4>Rendered user prompt</h4><pre>{step.userPrompt ?? "Not rendered yet"}</pre>
+          <h4>Step output</h4><pre>{step.output ?? "No output yet"}</pre>
+        </details>))}
+      </section>}
       {job && job.tasks.length > 1 && (
         <div className="task-results">
           {job.tasks.map((task, index) => (

@@ -18,11 +18,10 @@ function mimeFor(bytes: Buffer): GenerationImage["mimeType"] | null {
   return null;
 }
 
-export async function loadImage(
+export function validateImageUrl(
   image: ImageSource,
   config: Pick<NonchalantConfig, "supabaseUrl" | "imageHosts">,
-  { fetchImpl = fetch }: { fetchImpl?: typeof fetch } = {},
-): Promise<GenerationImage> {
+): URL {
   let url;
   try {
     url = new URL(image.url ?? "");
@@ -49,6 +48,15 @@ export async function loadImage(
       400,
       "The saved image host is not allowed. Add a trusted host to IMAGE_ALLOWED_HOSTS.",
     );
+  return url;
+}
+
+export async function loadImage(
+  image: ImageSource,
+  config: Pick<NonchalantConfig, "supabaseUrl" | "imageHosts">,
+  { fetchImpl = fetch }: { fetchImpl?: typeof fetch } = {},
+): Promise<GenerationImage> {
+  const url = validateImageUrl(image, config);
   let response;
   try {
     response = await fetchImpl(url, {

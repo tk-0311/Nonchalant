@@ -1757,6 +1757,94 @@ textarea,
 .prompt-chain-template-help code {
   overflow-wrap: anywhere;
 }
+.chain-heading-actions,
+.chain-editor-step-actions,
+.chain-editor-step-actions > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.chain-heading-actions {
+  justify-content: flex-end;
+}
+.chain-editor-step-actions {
+  justify-content: space-between;
+}
+.chain-editor-step-actions h3 {
+  margin: 0;
+}
+.chain-editor-steps {
+  margin: 24px 0;
+}
+.chain-editor-steps .prompt-chain-step {
+  background: #f8faf9;
+}
+.chain-editor-field-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.chain-editor,
+.chain-preview,
+.chain-step-traces,
+.chain-step-trace {
+  min-width: 0;
+}
+.chain-preview {
+  display: grid;
+  gap: 16px;
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.chain-preview h3,
+.chain-preview h4 {
+  margin: 0;
+}
+.chain-preview > pre,
+.chain-step-trace pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f5f8f9;
+  padding: 16px;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+}
+.chain-step-traces {
+  display: grid;
+  gap: 16px;
+  margin: 24px 0;
+}
+.chain-step-trace {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px;
+}
+.chain-step-trace summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+}
+.chain-step-trace summary > span:first-child {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.chain-step-trace .prompt-chain-step-meta {
+  margin-top: 20px;
+}
+.status-pill.skipped,
+.status-pill.pending {
+  color: var(--muted);
+  background: #edf2f4;
+}
 @media (max-width: 1190px) {
   .prompt-chain-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -1775,5 +1863,11 @@ textarea,
   }
   .prompt-chain-step-meta {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .chain-editor-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chain-heading-actions {
+    justify-content: flex-start;
   }
 }

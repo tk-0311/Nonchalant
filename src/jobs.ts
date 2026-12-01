@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { HttpError, isStatusError } from "./errors";
 import { withLock } from "./store";
 import { isAdapter } from "./vault";
+import { advanceStandaloneTask, newStepTrace, reusesDescription } from "./chain-runtime";
+import type { DescriptionStore } from "./chain-runtime";
+import type { ChainStepDefinition, ChainStepTrace } from "../shared/chains";
 import { generateText } from "./providers";
 import { loadImage } from "./images";
 import type { NonchalantConfig } from "./config";
@@ -37,6 +40,7 @@ export interface JobPlanStep {
   stepType?: string;
   provider?: RegistryProvider;
   connectionIdentity?: string;
+  chainStep?: ChainStepDefinition;
 }
 export interface JobStep extends JobPlanStep {
   provider: RegistryProvider;
@@ -57,6 +61,11 @@ export interface JobPlanTask {
   error?: string | null;
   inFlightStep?: boolean;
   failedPhase?: JobPhase | null;
+  variables?: Record<string, string>;
+  stepTraces?: ChainStepTrace[];
+  pendingDescriptionIndex?: number;
+  pendingValidationIndex?: number;
+  reusedStepIndices?: number[];
 }
 export interface JobTask extends JobPlanTask {
   id: string;
@@ -68,7 +77,8 @@ export interface JobTask extends JobPlanTask {
   inFlightStep: boolean;
 }
 export interface JobPlan {
-  kind: "caption" | "test";
+  kind: "caption" | "test" | "chain";
+  chain?: { id: string; name: string; revision: number };
   studyId?: number;
   imageIds: string[];
   tasks: JobPlanTask[];
@@ -89,10 +99,12 @@ export interface PublicJobTask {
   captionIds: string[];
   error: string | null;
   output: string | null;
+  steps?: ChainStepTrace[];
 }
 export interface PublicJob {
   jobId: string;
-  kind: "caption" | "test";
+  kind: "caption" | "test" | "chain";
+  chain?: { id: string; name: string; revision: number };
   status: JobStatus;
   createdAt: string;
   imageIds: string[];
@@ -125,7 +137,7 @@ export type JobConfig = Pick<
 export type GenerationFunction = (
   input: GenerationInput,
   options?: GenerationOptions,
-) => Promise<{ text: string }>;
+) => Promise<{ text: string; usage?: { inputTokens: number; outputTokens: number } }>;
 export type ImageLoader = (
   image: ImageSource,
   config: JobConfig,
@@ -138,6 +150,7 @@ export interface JobServiceDependencies {
   vault: Pick<Vault, "resolve" | "isAdmin">;
   generate?: GenerationFunction;
   imageLoader?: ImageLoader;
+  descriptionStore?: DescriptionStore;
 }
 export interface CreateJobInput {
   userId: string;
@@ -253,6 +266,9 @@ export function publicJob(
   { detail = true }: { detail?: boolean } = {},
 ): PublicJob {
   const tasks = job.tasks;
+  const completedSteps = (task: JobTask) => job.kind === "chain"
+    ? (task.stepTraces ?? []).filter((step) => step.status === "completed" || step.status === "skipped").length
+    : task.outputs.length;
   const completed = tasks.filter((task) => task.status === "completed").length;
   const failed = tasks.filter((task) => task.status === "failed").length;
   const status: JobStatus =
@@ -276,21 +292,30 @@ export function publicJob(
       total: tasks.length,
       completed,
       failed,
-      completedSteps: tasks.reduce((sum, task) => sum + task.outputs.length, 0),
+      completedSteps: tasks.reduce((sum, task) => sum + completedSteps(task), 0),
       totalSteps: tasks.reduce((sum, task) => sum + task.steps.length, 0),
     },
   };
+  if (job.kind === "chain" && job.chain)
+    result.chain = { id: job.chain.id, name: job.chain.name, revision: job.chain.revision };
   if (detail) {
     result.tasks = tasks.map((task) => ({
       imageId: task.imageId || task.id,
       status: task.status,
-      completedSteps: task.outputs.length,
+      completedSteps: completedSteps(task),
       totalSteps: task.steps.length,
       captionIds: task.captionIds,
       error: task.error,
       output: task.outputs.at(-1) || null,
+      ...(job.kind === "chain" ? { steps: (task.stepTraces ?? []).map((trace) => ({
+        stepId: trace.stepId, name: trace.name, modelId: trace.modelId, modelName: trace.modelName,
+        providerName: trace.providerName, status: trace.status, systemPrompt: trace.systemPrompt,
+        userPrompt: trace.userPrompt, output: trace.output, error: trace.error, startedAt: trace.startedAt,
+        completedAt: trace.completedAt, durationMs: trace.durationMs,
+        usage: trace.usage ? { inputTokens: trace.usage.inputTokens, outputTokens: trace.usage.outputTokens } : null,
+      })) } : {}),
     }));
-    if (job.kind === "test") result.output = tasks[0]?.outputs.at(-1) || null;
+    if (job.kind === "test" || job.kind === "chain") result.output = tasks[0]?.outputs.at(-1) || null;
   }
   return result;
 }
@@ -303,6 +328,7 @@ export class JobService {
   readonly vault: Pick<Vault, "resolve" | "isAdmin">;
   readonly generate: GenerationFunction;
   readonly imageLoader: ImageLoader;
+  readonly descriptionStore?: DescriptionStore;
   readonly running: Map<string, Promise<void>>;
   constructor({
     store,
@@ -312,6 +338,7 @@ export class JobService {
     vault,
     generate = generateText,
     imageLoader = loadImage,
+    descriptionStore,
   }: JobServiceDependencies) {
     this.store = store;
     this.cipher = cipher;
@@ -320,6 +347,7 @@ export class JobService {
     this.vault = vault;
     this.generate = generate;
     this.imageLoader = imageLoader;
+    this.descriptionStore = descriptionStore;
     this.running = new Map();
   }
   async get(id: string, userId: string): Promise<JobRecord> {
@@ -371,6 +399,7 @@ export class JobService {
           400,
           "A chain must contain between 1 and 20 supported steps.",
         );
+      let descriptionAvailable = Boolean(task.image.image_description?.trim());
       for (const step of task.steps) {
         const provider = providers.find(
           (row) => row.id === step.model.llm_provider_id,
@@ -380,13 +409,22 @@ export class JobService {
             400,
             "A model provider is missing or inaccessible.",
           );
-        const connection = await this.vault.resolve(provider, token);
+        const definition = step.chainStep;
+        if (prepared.kind === "chain" && !definition)
+          throw new HttpError(400, "A standalone chain step is missing its definition.");
+        const descriptionStep = prepared.kind === "chain" && definition?.purpose === "image_description";
+        if (descriptionStep && definition.descriptionPolicy === "saved_only" && !descriptionAvailable)
+          throw new HttpError(400, "This step requires an existing saved image description.");
+        const reuse = descriptionStep && definition.descriptionPolicy !== "always" && descriptionAvailable;
+        const connection = reuse ? null : await this.vault.resolve(provider, token);
         step.provider = {
           id: provider.id, name: provider.name,
-          api_adapter: connection.adapter, api_base_url: connection.baseUrl ?? null,
+          api_adapter: connection?.adapter ?? provider.api_adapter,
+          api_base_url: connection?.baseUrl ?? provider.api_base_url ?? null,
         };
         // The endpoint identity is frozen; rotating a key for the same endpoint is allowed.
-        step.connectionIdentity = `${connection.adapter}:${connection.baseUrl || ""}`;
+        step.connectionIdentity = `${connection?.adapter ?? provider.api_adapter ?? ""}:${connection?.baseUrl ?? provider.api_base_url ?? ""}`;
+        if (descriptionStep) descriptionAvailable = true;
       }
       task.id ||= randomUUID();
       task.outputs = [];
@@ -394,6 +432,7 @@ export class JobService {
       task.captionIds = [];
       task.error = null;
       task.inFlightStep = false;
+      if (prepared.kind === "chain") task.stepTraces = (task.steps as JobStep[]).map(newStepTrace);
     }
     const job: JobRecord = {
       id,
@@ -429,7 +468,12 @@ export class JobService {
         throw new HttpError(409, "This job has no failed tasks to retry.");
       for (const task of job.tasks)
         if (task.status === "failed") {
-          if (task.failedPhase === "output") task.outputs.pop();
+          if (task.failedPhase === "output") {
+            task.outputs.pop();
+            delete task.pendingValidationIndex;
+            delete task.pendingDescriptionIndex;
+            if (job.kind === "chain") task.stepTraces?.splice(task.outputs.length);
+          }
           task.status = "queued";
           task.error = null;
           task.inFlightStep = false;
@@ -459,6 +503,7 @@ export class JobService {
         return false;
       }
       let phase: JobPhase = "provider";
+      const chainStepIndex = task.pendingDescriptionIndex ?? task.pendingValidationIndex ?? task.outputs.length;
       try {
         if (task.inFlightStep)
           throw new HttpError(
@@ -480,85 +525,105 @@ export class JobService {
           );
         task.status = "running";
         task.error = null;
-        if (task.outputs.length < task.steps.length) {
-          const index = task.outputs.length;
-          const step = task.steps[index];
-          // Jobs created before registry API settings existed keep their original
-          // endpoint in connectionIdentity. Restore that snapshot without guessing.
-          let provider = step.provider;
-          if (provider.api_adapter === undefined && provider.api_base_url === undefined) {
-            const separator = step.connectionIdentity.indexOf(":");
-            const adapter = step.connectionIdentity.slice(0, separator);
-            if (separator < 0 || !isAdapter(adapter))
-              throw new HttpError(409, "This job is missing its provider API settings. Start a new job.");
-            provider = { ...provider, api_adapter: adapter, api_base_url: step.connectionIdentity.slice(separator + 1) || null };
-          }
-          const connection = await this.vault.resolve(provider, token);
-          if (
-            `${connection.adapter}:${connection.baseUrl || ""}` !==
-            step.connectionIdentity
-          )
-            throw new HttpError(
-              409,
-              "The provider endpoint changed after this job was created. Start a new job.",
-            );
-          const context = {
-            image: task.image,
-            outputs: task.outputs,
-            input: task.input || "",
-          };
-          let prompt =
-            job.kind === "caption"
-              ? renderPrompt(step.userPrompt, context)
-              : step.userPrompt;
-          if (job.kind === "caption" && index === task.steps.length - 1)
-            prompt += `\n\nReturn only a JSON array containing exactly ${task.captionCount} caption strings. No markdown or commentary.`;
-          const image = step.includeImage
-            ? await this.imageLoader(task.image, this.config)
-            : undefined;
-          task.inFlightStep = true;
-          await this.store.set(`job:${id}`, job);
-          const result = await this.generate(
-            {
-              ...connection,
-              model: step.model.provider_model_id,
-              systemPrompt:
-                job.kind === "caption"
-                  ? renderPrompt(step.systemPrompt, context)
-                  : step.systemPrompt,
-              prompt,
-              ...(step.model.is_temperature_supported &&
-              step.temperature !== null &&
-              step.temperature !== undefined
-                ? { temperature: step.temperature }
-                : {}),
-              image,
+        if (job.kind === "chain") {
+          const owned = await advanceStandaloneTask({
+            task, token, config: this.config, generate: this.generate, imageLoader: this.imageLoader,
+            descriptionStore: this.descriptionStore,
+            phase: (value) => { phase = value; },
+            checkpoint: async () => {
+              if (!(await ownsLease())) return false;
+              await this.store.set(`job:${id}`, job);
+              return true;
             },
-            { allowedCompatibleHosts: this.config.compatibleHosts },
-          );
-          if (!(await ownsLease())) return false;
-          task.outputs.push(result.text);
-          task.inFlightStep = false;
-          await this.store.set(`job:${id}`, job);
-        }
-        if (task.outputs.length === task.steps.length) {
-          if (job.kind === "caption") {
-            phase = "output";
-            const captions = parseCaptions(
-              task.outputs.at(-1)!,
-              task.captionCount!,
+            connectionFor: async (step) => {
+              const connection = await this.vault.resolve(step.provider, token);
+              if (`${connection.adapter}:${connection.baseUrl || ""}` !== step.connectionIdentity)
+                throw new HttpError(409, "The provider endpoint changed after this run started. Start a new run.");
+              return connection;
+            },
+          });
+          if (!owned) return false;
+        } else {
+          if (task.outputs.length < task.steps.length) {
+            const index = task.outputs.length;
+            const step = task.steps[index];
+            // Jobs created before registry API settings existed keep their original
+            // endpoint in connectionIdentity. Restore that snapshot without guessing.
+            let provider = step.provider;
+            if (provider.api_adapter === undefined && provider.api_base_url === undefined) {
+              const separator = step.connectionIdentity.indexOf(":");
+              const adapter = step.connectionIdentity.slice(0, separator);
+              if (separator < 0 || !isAdapter(adapter))
+                throw new HttpError(409, "This job is missing its provider API settings. Start a new job.");
+              provider = { ...provider, api_adapter: adapter, api_base_url: step.connectionIdentity.slice(separator + 1) || null };
+            }
+            const connection = await this.vault.resolve(provider, token);
+            if (
+              `${connection.adapter}:${connection.baseUrl || ""}` !==
+              step.connectionIdentity
+            )
+              throw new HttpError(
+                409,
+                "The provider endpoint changed after this job was created. Start a new job.",
+              );
+            const context = {
+              image: task.image,
+              outputs: task.outputs,
+              input: task.input || "",
+            };
+            let prompt =
+              job.kind === "caption"
+                ? renderPrompt(step.userPrompt, context)
+                : step.userPrompt;
+            if (job.kind === "caption" && index === task.steps.length - 1)
+              prompt += `\n\nReturn only a JSON array containing exactly ${task.captionCount} caption strings. No markdown or commentary.`;
+            const image = step.includeImage
+              ? await this.imageLoader(task.image, this.config)
+              : undefined;
+            task.inFlightStep = true;
+            await this.store.set(`job:${id}`, job);
+            const result = await this.generate(
+              {
+                ...connection,
+                model: step.model.provider_model_id,
+                systemPrompt:
+                  job.kind === "caption"
+                    ? renderPrompt(step.systemPrompt, context)
+                    : step.systemPrompt,
+                prompt,
+                ...(step.model.is_temperature_supported &&
+                step.temperature !== null &&
+                step.temperature !== undefined
+                  ? { temperature: step.temperature }
+                  : {}),
+                image,
+              },
+              { allowedCompatibleHosts: this.config.compatibleHosts },
             );
-            phase = "save";
             if (!(await ownsLease())) return false;
-            task.captionIds = await this.repository.saveCaptionResults(
-              token,
-              job.userId,
-              task as JobTask & CaptionPersistenceTask,
-              captions,
-              { jobId: id },
-            );
+            task.outputs.push(result.text);
+            task.inFlightStep = false;
+            await this.store.set(`job:${id}`, job);
           }
-          task.status = "completed";
+          if (task.outputs.length === task.steps.length) {
+            if (job.kind === "caption") {
+              phase = "output";
+              const captions = parseCaptions(
+                task.outputs.at(-1)!,
+                task.captionCount!,
+              );
+              phase = "save";
+              if (!(await ownsLease())) return false;
+              task.captionIds = await this.repository.saveCaptionResults(
+                token,
+                job.userId,
+                task as JobTask & CaptionPersistenceTask,
+                captions,
+                { jobId: id },
+              );
+            }
+            task.status = "completed";
+          }
         }
       } catch (error) {
         if (!(await ownsLease())) return false;
@@ -567,10 +632,23 @@ export class JobService {
         task.error = isStatusError(error)
           ? error.message.slice(0, 300) +
             (phase === "output"
-              ? " Retry generates the final response again and may incur another provider charge."
+              ? job.kind === "chain"
+                ? " Retry regenerates this step and may incur another provider charge."
+                : " Retry generates the final response again and may incur another provider charge."
               : "")
           : "This step could not be completed. Check provider configuration and retry.";
         task.inFlightStep = false;
+        if (job.kind === "chain") {
+          const index = task.pendingDescriptionIndex ?? task.pendingValidationIndex ?? chainStepIndex;
+          if (phase === "save" && task.outputs[index] !== undefined && task.pendingDescriptionIndex === undefined)
+            task.pendingValidationIndex ??= index;
+          const trace = task.stepTraces?.[index];
+          if (trace) {
+            trace.status = "failed";
+            trace.error = task.error;
+            trace.completedAt ??= new Date().toISOString();
+          }
+        }
       }
       if (!(await ownsLease())) return false;
       await this.store.set(`job:${id}`, job);

@@ -5,6 +5,10 @@ import { loadCipher } from "./crypto";
 import { SupabaseRepository } from "./supabase";
 import { ProviderVault, validateProviderSettings } from "./vault";
 import { SupabaseCredentialStore } from "./credentials";
+import { StandaloneChainRepository } from "./chains";
+import { prepareStandaloneChain, validateChainRunInput } from "./chain-plan";
+import { validateImageUrl } from "./images";
+import { ImageDescriptionCache } from "./description-cache";
 import { JobService, publicJob, TERMINAL } from "./jobs";
 import type { JobRecord, GenerationFunction } from "./jobs";
 import type { NonchalantConfig } from "./config";
@@ -12,6 +16,7 @@ import type { Storage } from "./store";
 import type { Cipher } from "./crypto";
 import type { Vault } from "./vault";
 import type { CaptionRepository } from "./contracts";
+import type { ChainRunInput } from "../shared/chains";
 
 const json = (value: unknown, status = 200): Response =>
   new Response(JSON.stringify(value), {
@@ -125,6 +130,7 @@ export interface AppDependencies {
   vault?: Vault;
   jobs?: JobService;
   generate?: GenerationFunction;
+  chainRepository?: Pick<StandaloneChainRepository, "list" | "get" | "create" | "update" | "getImage">;
 }
 export interface HandleOptions {
   schedule?: Schedule;
@@ -152,6 +158,11 @@ export async function createApp(
       cipher,
       config,
     });
+  const chainRepository = dependencies.chainRepository || new StandaloneChainRepository({
+    url: config.supabaseUrl || "https://unconfigured.invalid",
+    publishableKey: config.publishableKey || "sb_publishable_unconfigured",
+  });
+  const descriptionCache = new ImageDescriptionCache(store);
   const jobs =
     dependencies.jobs ||
     new JobService({
@@ -160,6 +171,12 @@ export async function createApp(
       config,
       repository,
       vault,
+      descriptionStore: {
+        saveImageDescription: async (token, imageId, description, options) => {
+          const user = await repository.verifyUser(token);
+          await descriptionCache.save(user.id, imageId, description, { ...options, imageUrl: options?.imageUrl ?? null });
+        },
+      },
       ...(dependencies.generate ? { generate: dependencies.generate } : {}),
     });
 
@@ -181,6 +198,40 @@ export async function createApp(
   }
   function scheduleJob(job: JobRecord, schedule: Schedule): void {
     if (!TERMINAL.has(publicJob(job).status)) schedule(jobs.run(job.id));
+  }
+  async function prepareChain(token: string, userId: string, id: string, input: ChainRunInput) {
+    const [chain, models, image, providers] = await Promise.all([
+      chainRepository.get(token, id), repository.listModels(token),
+      input.imageId ? chainRepository.getImage(token, input.imageId) : Promise.resolve(null),
+      repository.listProviders(token),
+    ]);
+    if (image) {
+      const cached = await descriptionCache.get(userId, image.id, image.url);
+      if (cached) image.description = cached;
+    }
+    const prepared = prepareStandaloneChain(chain, input, models, image);
+    const statuses = new Map<number, ReturnType<Vault["status"]>>();
+    for (const [index, step] of chain.steps.entries()) {
+      if (prepared.preview.steps[index].willReuseDescription) continue;
+      const model = models.find((entry) => entry.id === step.modelId);
+      const provider = providers.find((entry) => entry.id === model?.llm_provider_id);
+      if (!provider) {
+        prepared.preview.issues.push(`${step.name}: Its model provider is unavailable.`);
+        continue;
+      }
+      if (!statuses.has(provider.id)) statuses.set(provider.id, vault.status(provider, token));
+      const status = await statuses.get(provider.id)!;
+      if (!provider.api_adapter)
+        prepared.preview.issues.push(`${step.name}: Configure ${provider.name}'s API format in Model Registry.`);
+      else if (!status?.hasKey || status.needsKeyUpdate)
+        prepared.preview.issues.push(`${step.name}: Update ${provider.name}'s API key in Connections.`);
+      if (step.inputMode === "image" && image) {
+        try { validateImageUrl({ url: image.url }, config); }
+        catch (error) { prepared.preview.issues.push(`${step.name}: ${error instanceof Error ? error.message : "The image host is unavailable."}`); }
+      }
+    }
+    prepared.preview.issues = [...new Set(prepared.preview.issues)];
+    return prepared;
   }
   async function route(
     request: Request,
@@ -239,6 +290,39 @@ export async function createApp(
         ),
         models,
       });
+    }
+    const chainMatch = /^\/api\/chains(?:\/([^/]+))?(?:\/(preview|runs))?$/.exec(pathname);
+    if (chainMatch) {
+      const { token, user } = await identity(request);
+      const [, rawId, action] = chainMatch;
+      if (rawId && !UUID.test(rawId)) throw new HttpError(400, "Choose a valid chain UUID.");
+      const id = rawId?.toLowerCase();
+      if (method === "GET" && !action)
+        return json(id ? { chain: await chainRepository.get(token, id) } : { chains: await chainRepository.list(token) });
+      if (method === "POST" && !id && !action) {
+        if (!(await store.rateLimit(`chains:${user.id}`, 30, 60000))) throw new HttpError(429, "Please wait before saving more chains.");
+        return json({ saved: true, chain: await chainRepository.create(token, await body(request, 1400000)) }, 201);
+      }
+      if (method === "PUT" && id && !action) {
+        if (!(await store.rateLimit(`chains:${user.id}`, 30, 60000))) throw new HttpError(429, "Please wait before saving more chains.");
+        return json({ saved: true, chain: await chainRepository.update(token, id, await body(request, 1400000)) });
+      }
+      if (method === "POST" && id && action) {
+        const input = validateChainRunInput(await body(request, 750000));
+        if (!(await store.rateLimit(`${action}:${user.id}`, 20, 60000))) throw new HttpError(429, "Please wait before making more chain requests.");
+        if (action === "preview") return json(await prepareChain(token, user.id, id, input).then((prepared) => prepared.preview));
+        const job = await jobs.create({
+          userId: user.id, token, idempotencyKey: idempotency(request, true),
+          request: { kind: "chain", chainId: id, ...input },
+          plan: async () => {
+            const prepared = await prepareChain(token, user.id, id, input);
+            if (prepared.preview.issues.length) throw new HttpError(422, prepared.preview.issues.join(" ").slice(0, 1000));
+            return prepared.plan;
+          },
+        });
+        scheduleJob(job, schedule);
+        return json({ jobId: job.id }, 202);
+      }
     }
     const providerMatch = /^\/api\/providers\/(\d+)\/key$/.exec(pathname);
     if (providerMatch && method === "PUT") {
