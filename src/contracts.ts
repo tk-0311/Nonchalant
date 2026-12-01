@@ -48,6 +48,8 @@ export interface SupabaseUser {
 export interface RegistryProvider {
   id: number;
   name: string;
+  api_adapter?: ProviderAdapter | null;
+  api_base_url?: string | null;
 }
 
 export interface RegistryModel {
@@ -60,9 +62,12 @@ export interface RegistryModel {
 
 export interface RegistryProviderInput {
   name: string;
+  api_adapter?: ProviderAdapter | null;
+  api_base_url?: string | null;
 }
 
-export interface RegistryModelInput extends RegistryProviderInput {
+export interface RegistryModelInput {
+  name: string;
   provider_model_id: string;
   llm_provider_id: number;
   is_temperature_supported: boolean;

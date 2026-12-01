@@ -9,7 +9,7 @@ const TOKEN = "verified.supabase.access-token";
 const provider = { id: 1, name: "OpenAI" };
 const model = { id: 2, name: "Model", provider_model_id: "model-v1", llm_provider_id: 1, is_temperature_supported: false };
 
-async function fixture({ admin = true, rateAllowed = true } = {}) {
+async function fixture({ admin = true, rateAllowed = true, compatibleHosts = [] } = {}) {
   const calls = [];
   const repository = {
     verifyUser: async (token) => { assert.equal(token, TOKEN); return { id: USER }; },
@@ -21,7 +21,7 @@ async function fixture({ admin = true, rateAllowed = true } = {}) {
     ["createModel", model], ["updateModel", model],
   ]) repository[name] = async (...args) => { calls.push({ name, args }); return row; };
   const app = await createApp({
-    ...loadConfig({}), configured: true,
+    ...loadConfig({}), configured: true, compatibleHosts,
     supabaseUrl: "https://example.supabase.co", publishableKey: "sb_publishable_test",
   }, {
     store: { rateLimit: async () => rateAllowed, close() {} },
@@ -95,4 +95,22 @@ test("PATCH preflight is allowed only for configured origins", async () => {
   const denied = await app.handle(request("/api/models/2", "PATCH", model, { Origin: "https://untrusted.example" }));
   assert.equal(denied.status, 403);
   assert.equal(denied.headers.get("Access-Control-Allow-Origin"), null);
+});
+
+test("provider registry owns API settings and applies the server endpoint allowlist before persistence", async () => {
+  const { app, calls } = await fixture({ compatibleHosts: ["api.groq.com"] });
+  const input = { name: "Groq", api_adapter: "openai_compatible", api_base_url: "HTTPS://api.groq.com/openai/v1/" };
+  assert.equal((await app.handle(request("/api/providers/1", "PATCH", input))).status, 200);
+  assert.deepEqual(calls.at(-1).args, [TOKEN, USER, 1, { ...input, api_base_url: "https://api.groq.com/openai/v1" }]);
+  const count = calls.length;
+  for (const invalid of [
+    { ...input, api_base_url: "https://evil.example/v1" },
+    { ...input, api_base_url: "http://api.groq.com/openai/v1" },
+    { name: "Groq", api_adapter: "openai_compatible" },
+    { name: "Groq", api_base_url: "https://api.groq.com/openai/v1" },
+    { ...input, api_adapter: "gemini" },
+    { name: "Gemini", api_adapter: "gemini", api_base_url: false },
+    { ...input, api_base_url: ["https://api.groq.com/openai/v1"] },
+  ]) assert.equal((await app.handle(request("/api/providers/1", "PATCH", invalid))).status, 400);
+  assert.equal(calls.length, count);
 });

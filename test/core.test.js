@@ -35,7 +35,7 @@ const model = {
   llm_provider_id: 1,
   is_temperature_supported: false,
 };
-const provider = { id: 1, name: "OpenAI" };
+const provider = { id: 1, name: "OpenAI", api_adapter: "openai", api_base_url: null };
 
 async function fixture(t, overrides = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "nonchalant-test-"));
@@ -63,7 +63,7 @@ async function fixture(t, overrides = {}) {
     getModel: async () => model,
     saveCaptionResults: async () => [randomUUID()],
   };
-  await vault.save(provider, { adapter: "openai", apiKey: KEY }, TOKEN);
+  await vault.save(provider, { apiKey: KEY }, TOKEN);
   t.after(async () => {
     store.close();
     await rm(directory, { recursive: true, force: true });
@@ -148,7 +148,7 @@ test("saved provider status never returns key material, and endpoint changes can
   assert.ok(!JSON.stringify(raw).includes(KEY));
   assert.equal(await f.store.get(`provider:${f.config.supabaseUrl}:1`), null);
   f.records.set(1, { ...raw, adapter: "gemini" });
-  await assert.rejects(f.vault.resolve(provider, TOKEN), /could not be opened/);
+  await assert.rejects(f.vault.resolve(provider, TOKEN), /API settings changed/);
 });
 
 test("unsafe compatible hosts are rejected before saving keys", async (t) => {
@@ -160,14 +160,51 @@ test("unsafe compatible hosts are rejected before saving keys", async (t) => {
     "https://evil.example/v1",
   ]) {
     await assert.rejects(
-      f.vault.save(provider, {
-        adapter: "openai_compatible",
-        baseUrl,
-        apiKey: KEY,
-      }, TOKEN),
+      f.vault.save({ ...provider, api_adapter: "openai_compatible", api_base_url: baseUrl }, { apiKey: KEY }, TOKEN),
     );
   }
   assert.equal((await f.vault.resolve(provider, TOKEN)).adapter, "openai");
+});
+
+test("registry API setting changes keep ciphertext and require a key update for the new endpoint", async (t) => {
+  const f = await fixture(t);
+  const before = f.records.get(provider.id).envelope;
+  assert.equal((await f.vault.resolve({ ...provider, name: "Renamed provider" }, TOKEN)).apiKey, KEY);
+  const changed = { ...provider, api_adapter: "openai_compatible", api_base_url: "https://api.groq.com/openai/v1" };
+  assert.equal((await f.vault.status(changed, TOKEN)).needsKeyUpdate, true);
+  assert.equal((await f.vault.status(provider, TOKEN)).needsKeyUpdate, false);
+  await assert.rejects(f.vault.resolve(changed, TOKEN), /API settings changed/);
+  await assert.rejects(f.vault.save({ ...provider, api_adapter: null }, { apiKey: KEY }, TOKEN), /Model Registry/);
+  await assert.rejects(f.vault.save(provider, { apiKey: KEY, adapter: "gemini" }, TOKEN), /Model Registry/);
+  assert.equal(f.records.get(provider.id).envelope, before);
+  await f.vault.save(changed, { apiKey: "new-groq-key-for-tests" }, TOKEN);
+  const saved = await f.vault.resolve(changed, TOKEN);
+  assert.equal(saved.adapter, "openai_compatible");
+  assert.equal(saved.baseUrl, changed.api_base_url);
+  assert.equal(saved.apiKey, "new-groq-key-for-tests");
+  assert.equal((await f.vault.status(changed, TOKEN)).needsKeyUpdate, false);
+  await assert.rejects(f.vault.resolve(provider, TOKEN), /API settings changed/);
+});
+
+test("jobs preserve registry endpoint snapshots and restore snapshots created before API settings moved", async (t) => {
+  const f = await fixture(t);
+  let calls = 0;
+  const service = new JobService({ ...f, generate: async (input) => {
+    calls++;
+    assert.equal(input.adapter, "openai");
+    return { text: "snapshot result" };
+  } });
+  const job = await service.create({
+    userId: USER, token: TOKEN, idempotencyKey: randomUUID(), request: {}, plan: async () => plan(),
+  });
+  assert.equal(job.tasks[0].steps[0].provider.api_adapter, "openai");
+  assert.equal(job.tasks[0].steps[0].provider.api_base_url, null);
+  // Simulate the persisted provider shape used before registry API metadata existed.
+  job.tasks[0].steps[0].provider = { id: provider.id, name: provider.name };
+  await f.store.set(`job:${job.id}`, job);
+  await service.run(job.id);
+  assert.equal(calls, 1);
+  assert.equal(publicJob(await service.get(job.id, USER)).status, "completed");
 });
 
 test("job idempotency survives retries, conflicts on changed input, and keeps tokens encrypted", async (t) => {
@@ -506,7 +543,7 @@ test("API key rotation returns masked status and revoked superadmins cannot repl
   const request = () => new Request("http://localhost:4010/api/providers/1/key", {
     method: "PUT",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ adapter: "openai", apiKey: replacement }),
+    body: JSON.stringify({ apiKey: replacement }),
   });
   const response = await app.handle(request());
   assert.equal(response.status, 200);
@@ -516,6 +553,14 @@ test("API key rotation returns masked status and revoked superadmins cannot repl
   assert.equal(JSON.parse(safe).connection.last4, "9876");
   assert.equal((await f.vault.resolve(provider, TOKEN)).apiKey, replacement);
   const envelope = f.records.get(1).envelope;
+  for (const settings of [{ adapter: "gemini" }, { baseUrl: "https://evil.example/v1" }]) {
+    const rejected = await app.handle(new Request("http://localhost:4010/api/providers/1/key", {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: replacement, ...settings }),
+    }));
+    assert.equal(rejected.status, 400);
+    assert.equal(f.records.get(1).envelope, envelope);
+  }
   f.credentials.authorized = false;
   assert.equal((await app.handle(request())).status, 403);
   assert.equal(f.records.get(1).envelope, envelope);

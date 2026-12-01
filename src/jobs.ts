@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { HttpError, isStatusError } from "./errors";
 import { withLock } from "./store";
+import { isAdapter } from "./vault";
 import { generateText } from "./providers";
 import { loadImage } from "./images";
 import type { NonchalantConfig } from "./config";
@@ -379,8 +380,11 @@ export class JobService {
             400,
             "A model provider is missing or inaccessible.",
           );
-        step.provider = { id: provider.id, name: provider.name };
         const connection = await this.vault.resolve(provider, token);
+        step.provider = {
+          id: provider.id, name: provider.name,
+          api_adapter: connection.adapter, api_base_url: connection.baseUrl ?? null,
+        };
         // The endpoint identity is frozen; rotating a key for the same endpoint is allowed.
         step.connectionIdentity = `${connection.adapter}:${connection.baseUrl || ""}`;
       }
@@ -479,7 +483,17 @@ export class JobService {
         if (task.outputs.length < task.steps.length) {
           const index = task.outputs.length;
           const step = task.steps[index];
-          const connection = await this.vault.resolve(step.provider, token);
+          // Jobs created before registry API settings existed keep their original
+          // endpoint in connectionIdentity. Restore that snapshot without guessing.
+          let provider = step.provider;
+          if (provider.api_adapter === undefined && provider.api_base_url === undefined) {
+            const separator = step.connectionIdentity.indexOf(":");
+            const adapter = step.connectionIdentity.slice(0, separator);
+            if (separator < 0 || !isAdapter(adapter))
+              throw new HttpError(409, "This job is missing its provider API settings. Start a new job.");
+            provider = { ...provider, api_adapter: adapter, api_base_url: step.connectionIdentity.slice(separator + 1) || null };
+          }
+          const connection = await this.vault.resolve(provider, token);
           if (
             `${connection.adapter}:${connection.baseUrl || ""}` !==
             step.connectionIdentity

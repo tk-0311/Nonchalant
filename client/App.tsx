@@ -16,6 +16,7 @@ import {
   Playground,
 } from "./components";
 import {
+  ADAPTERS,
   TERMINAL,
   configurationErrorText,
   isCancelled,
@@ -528,13 +529,19 @@ export default function App() {
       });
       if (!result.saved || !result.provider || !Number.isSafeInteger(result.provider.id) ||
         result.provider.id <= 0 || typeof result.provider.name !== "string" ||
+        !(result.provider.api_adapter === null || Object.hasOwn(ADAPTERS, result.provider.api_adapter ?? "")) ||
+        !(result.provider.api_base_url === null || typeof result.provider.api_base_url === "string") ||
         (id !== null && result.provider.id !== id))
         throw new Error("The backend did not confirm the provider save. Refresh before trying again.");
       const provider = result.provider;
       setProviders((current) => {
         const previous = current.find((item) => item.id === provider.id);
         return [...current.filter((item) => item.id !== provider.id), {
-          ...provider, connection: previous?.connection ?? null,
+          ...provider, connection: previous?.connection ? {
+            ...previous.connection,
+            needsKeyUpdate: previous.connection.adapter !== provider.api_adapter ||
+              (previous.connection.baseUrl ?? null) !== provider.api_base_url,
+          } : null,
         }].sort((a, b) => a.id - b.id);
       });
       onConfirmed();

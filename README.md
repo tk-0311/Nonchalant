@@ -24,16 +24,16 @@ The setup screen reports the actual missing or invalid settings. Locally, update
 
 1. Open http://localhost:4010 and sign in with your existing Supabase account.
 2. Sign in with an account whose `public.profiles.is_superadmin` is `true`. Supabase protects that flag from ordinary users changing it. Other users can sign in and see their account UUID, but cannot manage credentials or generate captions. The former `NONCHALANT_ADMIN_USER_IDS` environment setting is no longer used.
-3. In **Provider keys**, select a registered provider and adapter, then save its API key. The key is encrypted server-side; future reads show only its configured status and last four characters. Re-entering a key replaces that provider connection's saved key.
+3. In **Model registry → Providers**, register or edit a provider's name, API format and, for OpenAI-compatible services, its HTTPS base URL. Then open **Connections**, select that provider and save its API key. Connections shows the registry's API settings without editing them. The key is encrypted server-side; future reads show only its configured status and last four characters. Re-entering a key replaces that provider connection's saved key.
 4. In **Test generation**, select an existing model, enter a prompt, and run the test. This sends a real paid provider request only when you click the generation button. Inspect the result and job history.
 
 Providers and models come from Chucklesome's `llm_providers` and `llm_models` tables. Open **Model registry** in Nonchalant to search, register and edit providers and models. Saved records update the Connections and Playground selectors immediately. A provider's adapter determines which API is used, while a model's `provider_model_id` is sent unchanged to that provider.
 
-The registry supports provider names, model display names, exact provider model IDs, provider relationships and temperature capability. Edit loads an existing record; Cancel leaves it unchanged. Failed saves retain the form draft. Provider registration is separate from its API key, which is configured under **Connections**. Existing database registry permissions remain authoritative in addition to Nonchalant's superadmin check. Renaming a provider preserves its encrypted connection, and model edits do not rewrite jobs that already snapshot that model.
+The registry supports provider names, API formats, compatible API base URLs, model display names, exact provider model IDs, provider relationships and temperature capability. Edit loads an existing record; Cancel leaves it unchanged. Failed saves retain the form draft. API routing metadata is stored on `llm_providers.api_adapter` and `api_base_url`; provider API keys are configured separately under **Connections**. Existing database registry permissions remain authoritative in addition to Nonchalant's superadmin check. Renaming a provider preserves its encrypted connection. Changing its API format or endpoint requires saving its key again in Connections before using the changed settings. Model and provider edits do not rewrite jobs that already snapshot those settings.
 
 Email/password sign-in requires no OAuth callback change. Google sign-in requires the local origin `http://localhost:4010/` in the project's Supabase Auth redirect allowlist. No Auth settings are changed automatically.
 
-The [provider credential migration](supabase/migrations/20261201095158_nonchalant_provider_credentials.sql) and [private job storage migration](supabase/migrations/20261201114918_nonchalant_supabase_job_storage.sql) create Nonchalant's encrypted provider credential storage and private backend job state. Apply these before pointing Nonchalant at another project with the matching Funnybone schema. Provider credential access relies on the existing protected `profiles.is_superadmin` flag. [Provider credential integration checks](supabase/tests/provider-credentials.sql) exercise superadmin writes, regular-user denials, anonymous denial and self-promotion protection; their test writes are rolled back.
+The [provider credential migration](supabase/migrations/20261201095158_nonchalant_provider_credentials.sql), [private job storage migration](supabase/migrations/20261201114918_nonchalant_supabase_job_storage.sql) and [provider API settings migration](supabase/migrations/20261201123600_nonchalant_provider_api_settings.sql) create Nonchalant's encrypted provider credential storage, private backend job state and provider routing metadata. Apply these before pointing Nonchalant at another project with the matching Funnybone schema. The API settings migration copies saved routing metadata exactly without reading or changing encrypted keys; providers without a saved configuration remain unset until configured in Model Registry. Provider credential access relies on the existing protected `profiles.is_superadmin` flag. [Provider credential integration checks](supabase/tests/provider-credentials.sql) exercise superadmin writes, regular-user denials, anonymous denial and self-promotion protection. [Provider API settings checks](supabase/tests/provider-api-settings.sql) verify registry-admin edits, audit preservation, invalid-setting constraints and denied non-admin changes. Their test writes are rolled back.
 
 ## Keys and authorization
 
@@ -65,12 +65,12 @@ Implemented API:
 | `GET /config`                          | Public Supabase configuration and safe backend setup diagnostics          |
 | `GET /api/me`                          | Verified current identity and server-admin readiness                     |
 | `GET /api/providers`                   | Registry models/providers with masked connection status                  |
-| `POST /api/providers`                  | Register a provider with the verified user's audit identity               |
-| `PATCH /api/providers/:id`             | Rename one existing provider                                             |
+| `POST /api/providers`                  | Register a provider and its API settings with verified audit identity       |
+| `PATCH /api/providers/:id`             | Edit a provider's name, API format and compatible endpoint                 |
 | `GET /api/models`                      | List registered models                                                   |
 | `POST /api/models`                     | Register a model and its provider relationship                            |
 | `PATCH /api/models/:id`                | Update one model's name, provider model ID, provider or temperature support |
-| `PUT /api/providers/:id/key`           | Save or replace an encrypted provider connection                         |
+| `PUT /api/providers/:id/key`           | Save or replace an encrypted API key using that provider's registry settings |
 | `POST /api/generate`                   | Queue a model test with text input                                       |
 | `GET /api/jobs`                        | Current user's recent jobs                                               |
 | `GET /api/jobs/:id`                    | Current user's detailed result and progress                              |
@@ -81,6 +81,8 @@ Implemented API:
 | `GET /api/cron`                        | Secret-authenticated production recovery trigger                         |
 
 Authenticated routes require `Authorization: Bearer <Supabase access token>`. Pipeline submissions require a UUID `Idempotency-Key` and `{studyId, imageId OR studyImageSetId, humorFlavorSlug?}`. Duplicate submissions return the existing job; reusing the same key for changed input returns a conflict. The test endpoint accepts `{modelId,prompt,systemPrompt?,temperature?}` and also supports idempotency keys.
+
+Provider registry forms save `{name,api_adapter,api_base_url}`. Supported API formats are `openai`, `anthropic`, `gemini`, `xai` and `openai_compatible`. Built-in formats require a null base URL; compatible formats require an HTTPS URL whose exact hostname is in the server's `COMPATIBLE_API_HOSTS`. The key endpoint accepts only `{apiKey}` and resolves its format and endpoint from the provider registry, so rotating a key cannot change API routing. A stored key whose routing identity no longer matches the registry is marked for update and cannot start new generation requests until it is saved again.
 
 Caption jobs snapshot the user's accessible study, image rows, flavor steps and model identities. An explicit flavor uses its configured mix count, or one caption; omitted flavors use `humor_flavor_mix`. Supported generic LLM/text/image input steps and text/JSON output slugs are enumerated in `src/supabase.ts`. Unknown specialized types fail before execution. `is_hidden` is display metadata, not an enabled/disabled flag. Limits are 40 image/flavor tasks per accepted job and 20 steps per flavor.
 

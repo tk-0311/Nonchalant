@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { InlineError } from "./components";
-import { isCancelled, safeMessage } from "./types";
-import type { Model, ModelInput, Provider, ProviderInput } from "./types";
+import { ADAPTERS, defaultAdapterForProvider, isCancelled, safeMessage } from "./types";
+import type { Adapter, Model, ModelInput, Provider, ProviderInput } from "./types";
 
 type RegistryTab = "models" | "providers";
 
@@ -35,6 +35,9 @@ export function Registry({
   const [search, setSearch] = useState("");
   const [providerId, setProviderId] = useState<number | null>(null);
   const [providerName, setProviderName] = useState("");
+  const [providerAdapter, setProviderAdapter] = useState<Adapter | "">("");
+  const [providerAdapterEdited, setProviderAdapterEdited] = useState(false);
+  const [providerBaseUrl, setProviderBaseUrl] = useState("");
   const [providerError, setProviderError] = useState("");
   const [modelId, setModelId] = useState<number | null>(null);
   const [modelName, setModelName] = useState("");
@@ -56,6 +59,9 @@ export function Registry({
   const focusRequest = useRef<RegistryTab | null>(null);
   const locked = busy || savingProvider || savingModel;
   const missingProvider = providerId !== null && !providers.some((item) => item.id === providerId);
+  const editingProvider = providers.find((item) => item.id === providerId);
+  const settingsChanged = editingProvider && (editingProvider.api_adapter !== providerAdapter ||
+    (editingProvider.api_base_url || "") !== (providerAdapter === "openai_compatible" ? providerBaseUrl.trim() : ""));
   const missingModel = modelId !== null && !models.some((item) => item.id === modelId);
   const selectedProvider = providers.find((item) => String(item.id) === modelProviderId);
 
@@ -114,6 +120,9 @@ export function Registry({
   function resetProvider() {
     setProviderId(null);
     setProviderName("");
+    setProviderAdapter("");
+    setProviderAdapterEdited(false);
+    setProviderBaseUrl("");
     setProviderError("");
   }
 
@@ -137,6 +146,9 @@ export function Registry({
     if (locked) return;
     setProviderId(provider.id);
     setProviderName(provider.name);
+    setProviderAdapter(provider.api_adapter ?? "");
+    setProviderAdapterEdited(true);
+    setProviderBaseUrl(provider.api_base_url ?? "");
     setProviderError("");
     setAddingForModel(false);
     setPendingProvider(null);
@@ -170,12 +182,24 @@ export function Registry({
       setProviderError("Enter a provider name between 1 and 160 characters.");
       return;
     }
+    if (!providerAdapter) {
+      setProviderError("Choose an API format for this provider.");
+      return;
+    }
+    if (providerAdapter === "openai_compatible" && (!providerBaseUrl.trim() || providerBaseUrl.trim().length > 500)) {
+      setProviderError("Enter the provider’s HTTPS API base URL.");
+      return;
+    }
     providerSubmitting.current = true;
     setSavingProvider(true);
     setProviderError("");
     let confirmed = false;
     try {
-      await onSaveProvider(providerId, { name }, () => {
+      await onSaveProvider(providerId, {
+        name,
+        api_adapter: providerAdapter,
+        api_base_url: providerAdapter === "openai_compatible" ? providerBaseUrl.trim() : null,
+      }, () => {
         confirmed = true;
         if (providerId === null && addingForModel)
           setPendingProvider({ name, existingIds: providers.map((item) => item.id) });
@@ -329,13 +353,41 @@ export function Registry({
           <article className="panel form-panel">
             <div className="panel-heading"><span className="section-icon" aria-hidden="true">◈</span>
               <div><h2>{providerId === null ? "Register a provider" : "Edit provider"}</h2>
-                <p>{addingForModel ? "Create the provider for your model." : "Manage the names behind your models."}</p></div></div>
+                <p>{addingForModel ? "Create the provider for your model." : "Manage provider names and API settings."}</p></div></div>
             <form onSubmit={(event) => { void submitProvider(event); }} aria-busy={savingProvider}>
               <label htmlFor="registry-provider-name">Provider name</label>
               <input ref={providerField} id="registry-provider-name" name="name" value={providerName}
                 maxLength={160} required disabled={locked} placeholder="e.g. OpenAI"
-                onChange={(event) => setProviderName(event.target.value)} />
+                onChange={(event) => {
+                  const name = event.target.value;
+                  setProviderName(name);
+                  if (providerId === null && !providerAdapterEdited)
+                    setProviderAdapter(defaultAdapterForProvider({ id: 0, name, connection: null }));
+                }} />
+              <label htmlFor="registry-provider-adapter">API format</label>
+              <div className="select-wrap">
+                <select id="registry-provider-adapter" name="api_adapter" value={providerAdapter}
+                  required disabled={locked} onChange={(event) => {
+                    setProviderAdapter(event.target.value as Adapter | "");
+                    setProviderAdapterEdited(true);
+                  }}>
+                  <option value="">Choose an API format</option>
+                  {(Object.entries(ADAPTERS) as [Adapter, string][]).map(([value, label]) =>
+                    <option key={value} value={value}>{label}</option>)}
+                </select>
+              </div>
+              {providerAdapter === "openai_compatible" && <>
+                <label htmlFor="registry-provider-base-url">API base URL</label>
+                <input id="registry-provider-base-url" name="api_base_url" type="url" value={providerBaseUrl}
+                  maxLength={500} required disabled={locked} spellCheck={false}
+                  placeholder="https://your-provider.example/v1"
+                  onChange={(event) => setProviderBaseUrl(event.target.value)} />
+                <p className="field-help">Use your provider’s HTTPS API endpoint. Its hostname must be allowed by the workspace.</p>
+              </>}
               <p className="field-help">Configure API credentials separately in Connections.</p>
+              {settingsChanged && editingProvider.connection?.hasKey && <p className="field-help">
+                After changing the API format or endpoint, update this provider’s key in Connections before running models.
+              </p>}
               {addingForModel && <p className="field-help">After registration, this provider will be selected in your model form.</p>}
               <InlineError text={missingProvider
                 ? "This provider is no longer in the loaded registry. Refresh or cancel this edit before saving."
@@ -353,9 +405,11 @@ export function Registry({
             <div className="registry-heading"><div><h2>Registered providers</h2>
               <p>{query ? `${visibleProviders.length} of ${providers.length} providers match` : `${providers.length} providers available`}</p></div></div>
             <div className="table-scroll"><table>
-              <thead><tr><th>Provider</th><th>Models</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
+              <thead><tr><th>Provider</th><th>API format</th><th>Models</th><th><span className="visually-hidden">Actions</span></th></tr></thead>
               <tbody>{visibleProviders.map((provider) => <tr key={provider.id}>
                 <td><strong>{provider.name}</strong><br /><span className="id-cell">ID {provider.id}</span></td>
+                <td>{provider.api_adapter ? ADAPTERS[provider.api_adapter] : "Not configured"}
+                  {provider.api_base_url && <><br /><span className="id-cell">{provider.api_base_url}</span></>}</td>
                 <td>{modelCounts.get(provider.id) || 0}</td>
                 <td><button className="table-action" type="button" disabled={locked}
                   aria-label={`Edit provider ${provider.name}`} onClick={() => editProvider(provider)}>Edit</button></td>

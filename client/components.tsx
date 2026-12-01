@@ -5,14 +5,12 @@ import {
   TERMINAL,
   configurationErrorText,
   configurationSettingNames,
-  defaultAdapterForProvider,
   isCancelled,
   outputText,
   pretty,
   safeMessage,
 } from "./types";
 import type {
-  Adapter,
   GenerationInput,
   Identity,
   JobDetail,
@@ -324,8 +322,6 @@ export function Connections({
   ) => Promise<void>;
 }) {
   const [providerId, setProviderId] = useState("");
-  const [adapter, setAdapter] = useState<Adapter | "">("");
-  const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [error, setError] = useState("");
   const keyRef = useRef<HTMLInputElement>(null);
@@ -333,6 +329,8 @@ export function Connections({
   const selected = providers.find(
     (provider) => String(provider.id) === providerId,
   );
+  const configured = Boolean(selected?.api_adapter &&
+    (selected.api_adapter !== "openai_compatible" || selected.api_base_url));
   useEffect(() => {
     if (
       providerId &&
@@ -344,10 +342,7 @@ export function Connections({
     }
   }, [providers, providerId]);
   function choose(value: string, focus = false) {
-    const provider = providers.find((item) => String(item.id) === value);
     setProviderId(value);
-    setAdapter(defaultAdapterForProvider(provider));
-    setBaseUrl(provider?.connection?.baseUrl ?? "");
     setApiKey("");
     setError("");
     if (focus) {
@@ -357,17 +352,13 @@ export function Connections({
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !selected || !adapter || !apiKey.trim()) return;
+    if (busy || !selected || !configured || !apiKey.trim()) return;
     setError("");
     try {
       await onSave(
         selected.id,
         {
-          adapter,
           apiKey: apiKey.trim(),
-          ...(adapter === "openai_compatible"
-            ? { baseUrl: baseUrl.trim() }
-            : {}),
         },
         () => setApiKey(""),
       );
@@ -415,47 +406,20 @@ export function Connections({
               ))}
             </select>
           </div>
-          <label htmlFor="adapter">API format</label>
-          <div className="select-wrap">
-            <select
-              id="adapter"
-              value={adapter}
-              onChange={(event) => setAdapter(event.target.value as Adapter)}
-              disabled={busy || !selected}
-              aria-describedby="api-format-help"
-              required
-            >
-              <option value="">Choose an API format</option>
-              {(Object.entries(ADAPTERS) as [Adapter, string][]).map(
-                ([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ),
-              )}
-            </select>
-          </div>
-          <p id="api-format-help" className="field-help">
-            Recognized providers select their format automatically. Choose a format for custom providers or to override the default.
-          </p>
-          {adapter === "openai_compatible" && (
+          <div className="helper-note">
+            <span aria-hidden="true">ⓘ</span>
             <div>
-              <label htmlFor="base-url">API base URL</label>
-              <input
-                id="base-url"
-                type="url"
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder="https://your-provider.example/v1"
-                spellCheck={false}
-                required
-                disabled={busy}
-              />
-              <p className="field-help">
-                Custom hosts must be allowed in the backend configuration.
+              {selected && <>
+                <p><strong>API format:</strong> {selected.api_adapter ? ADAPTERS[selected.api_adapter] : "Not configured"}</p>
+                {selected.api_base_url && <p><strong>API base URL:</strong> {selected.api_base_url}</p>}
+                {!configured && <p>Set this provider’s API format and endpoint in Model Registry before saving a key.</p>}
+                {selected.connection?.needsKeyUpdate && <p>The API settings changed. Save a key for the current settings before running models.</p>}
+              </>}
+              <p>API settings are managed in{" "}
+                {onRegistry ? <button className="table-action" type="button" disabled={busy} onClick={onRegistry}>Model Registry</button> : "Model Registry"}.
               </p>
             </div>
-          )}
+          </div>
           <div className="label-row">
             <label htmlFor="api-key">API key</label>
             {selected?.connection?.hasKey && (
@@ -471,7 +435,7 @@ export function Connections({
             autoComplete="off"
             spellCheck={false}
             placeholder="Enter your provider API key"
-            disabled={busy}
+            disabled={busy || !configured}
             required
           />
           <p className="field-help">
@@ -486,7 +450,7 @@ export function Connections({
             <button
               className="button primary"
               type="submit"
-              disabled={busy || !selected || !adapter}
+              disabled={busy || !selected || !configured}
               aria-busy={saving}
             >
               {saving ? "Saving…" : "Save connection"}
@@ -508,15 +472,19 @@ export function Connections({
               <div className="provider-info">
                 <h3>{provider.name}</h3>
                 <span
-                  className={`key-status ${provider.connection?.hasKey ? "configured" : ""}`}
+                  className={`key-status ${provider.connection?.hasKey && !provider.connection.needsKeyUpdate ? "configured" : ""}`}
                 >
-                  {provider.connection?.hasKey
+                  {provider.connection?.needsKeyUpdate
+                    ? "Key update needed"
+                    : provider.connection?.hasKey
                     ? "Key configured"
                     : "Needs a connection"}
                 </span>
                 {provider.connection?.hasKey ? (
                   <>
-                    <p>{ADAPTERS[provider.connection.adapter]}</p>
+                    <p>{provider.api_adapter ? ADAPTERS[provider.api_adapter] : "API format not configured"}</p>
+                    {provider.api_base_url && <p>{provider.api_base_url}</p>}
+                    {provider.connection.needsKeyUpdate && <p>Save a key for the updated API settings.</p>}
                     {provider.connection.last4 && (
                       <p className="safe-key">
                         •••• {provider.connection.last4}
@@ -551,7 +519,7 @@ export function Connections({
         <div className="helper-note">
           <span aria-hidden="true">ⓘ</span>
           <p>
-            Manage provider names and model IDs in{" "}
+            Manage provider names, API settings and model IDs in{" "}
             {onRegistry ? <button className="table-action" type="button" disabled={busy} onClick={onRegistry}>
               Model Registry
             </button> : "Model Registry"}
@@ -596,7 +564,7 @@ export function Playground({
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !model || !provider?.connection?.hasKey || !prompt.trim())
+    if (busy || !model || !provider?.connection?.hasKey || provider.connection.needsKeyUpdate || !prompt.trim())
       return;
     const input: GenerationInput = {
       modelId: model.id,
@@ -666,6 +634,8 @@ export function Playground({
           <p className="field-help">
             {!model
               ? "Choose a registered model to get started."
+              : provider?.connection?.needsKeyUpdate
+                ? "Update this provider’s key in Connections for its current API settings."
               : provider?.connection?.hasKey
                 ? `${model.provider_model_id} · Provider key configured`
                 : "Configure this provider’s connection before running a test."}
@@ -734,7 +704,7 @@ export function Playground({
             <button
               className="button primary"
               type="submit"
-              disabled={busy || !model || !provider?.connection?.hasKey}
+              disabled={busy || !model || !provider?.connection?.hasKey || provider.connection.needsKeyUpdate}
               aria-busy={submitting}
             >
               {submitting ? "Submitting…" : "Run test"}

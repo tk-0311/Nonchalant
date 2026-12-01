@@ -24,6 +24,7 @@ test("registry renders accessible model and provider forms and escaped shared re
   assert.match(html, /aria-label="Registry records"/);
   assert.match(html, /aria-pressed="true"[^>]*aria-controls="registry-models"/);
   assert.match(html, /id="registry-provider-name"[^>]*name="name"/);
+  assert.match(html, /id="registry-provider-adapter"[^>]*name="api_adapter"/);
   assert.match(html, /id="registry-model-name"[^>]*name="name"/);
   assert.match(html, /id="registry-provider-model-id"[^>]*name="provider_model_id"/);
   assert.match(html, /id="registry-model-provider"[^>]*name="llm_provider_id"/);
@@ -40,6 +41,8 @@ test("registry renders accessible model and provider forms and escaped shared re
 test("registry search and temperature support are visible without exposing connection keys", () => {
   const html = renderToStaticMarkup(<Registry {...props} providers={[{
     ...props.providers[0],
+    api_adapter: "openai_compatible",
+    api_base_url: "https://api.groq.com/openai/v1",
     connection: { adapter: "openai", hasKey: true, last4: "KEY4" },
   }]} />);
   assert.match(html, /for="registry-search">Search registry/);
@@ -47,6 +50,8 @@ test("registry search and temperature support are visible without exposing conne
   assert.match(html, /Exact ID from your provider/);
   assert.match(html, />Supported</);
   assert.match(html, /Configure API credentials separately in Connections/);
+  assert.match(html, /OpenAI-compatible Chat Completions/);
+  assert.match(html, /https:\/\/api\.groq\.com\/openai\/v1/);
   assert.ok(!html.includes("KEY4"));
   assert.ok(!html.includes('type="password"'));
 });

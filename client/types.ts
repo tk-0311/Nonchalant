@@ -82,11 +82,14 @@ export interface ProviderConnection {
   hasKey: boolean;
   last4?: string;
   updatedAt?: string;
+  needsKeyUpdate?: boolean;
 }
 
 export interface Provider {
   id: number;
   name: string;
+  api_adapter?: Adapter | null;
+  api_base_url?: string | null;
   connection: ProviderConnection | null;
 }
 
@@ -100,6 +103,8 @@ export interface Model {
 
 export interface ProviderInput {
   name: string;
+  api_adapter: Adapter;
+  api_base_url: string | null;
 }
 
 export interface ModelInput {
@@ -111,7 +116,7 @@ export interface ModelInput {
 
 export interface SavedProviderResponse {
   saved: true;
-  provider: { id: number; name: string };
+  provider: Omit<Provider, "connection">;
 }
 
 export interface SavedModelResponse {
@@ -159,9 +164,7 @@ export interface CatalogResponse {
 }
 
 export interface KeyInput {
-  adapter: Adapter;
   apiKey: string;
-  baseUrl?: string;
 }
 
 export interface KeyResponse {
@@ -185,7 +188,7 @@ export const ADAPTERS: Record<Adapter, string> = {
 };
 
 export function defaultAdapterForProvider(provider: Provider | undefined): Adapter | "" {
-  if (provider?.connection) return provider.connection.adapter;
+  if (provider?.api_adapter !== undefined) return provider.api_adapter ?? "";
   switch (provider?.name.toLowerCase().replace(/[^a-z0-9]/g, "")) {
     case "openai": return "openai";
     case "anthropic":

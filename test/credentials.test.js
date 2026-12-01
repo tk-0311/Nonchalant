@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config.js";
 const USER = "11111111-1111-4111-8111-111111111111";
 const TOKEN = "verified.supabase.user-token";
 const KEY = "private-provider-api-key-1234";
-const provider = { id: 1, name: "OpenAI" };
+const provider = { id: 1, name: "OpenAI", api_adapter: "openai", api_base_url: null };
 const config = {
   ...loadConfig({}),
   supabaseUrl: "https://example.supabase.co",
@@ -53,14 +53,14 @@ test("provider keys persist as ciphertext in Supabase across backend instances a
   const first = makeVault();
   assert.equal(await first.isAdmin(TOKEN, USER), true);
   assert.equal(await first.status(provider, TOKEN), null);
-  await first.save(provider, { adapter: "openai", apiKey: KEY }, TOKEN);
+  await first.save(provider, { apiKey: KEY }, TOKEN);
   const second = makeVault();
   assert.equal((await second.resolve(provider, TOKEN)).apiKey, KEY);
   const safe = await second.status(provider, TOKEN);
   assert.equal(safe.last4, "1234");
   assert.ok(!("envelope" in safe));
   assert.ok(!JSON.stringify(safe).includes(KEY));
-  await second.save(provider, { adapter: "openai", apiKey: "replacement-provider-key" }, TOKEN);
+  await second.save(provider, { apiKey: "replacement-provider-key" }, TOKEN);
   assert.equal((await first.resolve(provider, TOKEN)).apiKey, "replacement-provider-key");
   await assert.rejects(
     makeVault({ ...config, supabaseUrl: "https://other.supabase.co" }).resolve(provider, TOKEN),
@@ -91,7 +91,7 @@ test("missing or revoked credentials and upstream failures never fall back to a 
   const vault = new ProviderVault({ config, cipher: createCipher("ab".repeat(32)), credentials });
   await assert.rejects(vault.resolve(provider, TOKEN), /Configure an API key/);
   await assert.rejects(
-    vault.save(provider, { adapter: "openai", apiKey: KEY }, TOKEN),
+    vault.save(provider, { apiKey: KEY }, TOKEN),
     /did not confirm/,
   );
 });

@@ -3,7 +3,7 @@ import { HttpError, UUID, positiveId, isStatusError } from "./errors";
 import { createStore } from "./store";
 import { loadCipher } from "./crypto";
 import { SupabaseRepository } from "./supabase";
-import { ProviderVault } from "./vault";
+import { ProviderVault, validateProviderSettings } from "./vault";
 import { SupabaseCredentialStore } from "./credentials";
 import { JobService, publicJob, TERMINAL } from "./jobs";
 import type { JobRecord, GenerationFunction } from "./jobs";
@@ -251,7 +251,7 @@ export async function createApp(
       if (!provider)
         throw new HttpError(404, "The provider is missing or inaccessible.");
       const input = await body(request, 16384);
-      fields(input, ["adapter", "apiKey", "baseUrl"]);
+      fields(input, ["apiKey"]);
       return json({
         saved: true,
         connection: await vault.save(provider, input, token),
@@ -265,11 +265,20 @@ export async function createApp(
         throw new HttpError(400, "Choose the registry record to update.");
       const input = await body(request, 4096);
       fields(input, kind === "providers"
-        ? ["name"]
+        ? ["name", "api_adapter", "api_base_url"]
         : ["name", "provider_model_id", "llm_provider_id", "is_temperature_supported"]);
       if (!(await store.rateLimit(`registry:${user.id}`, 30, 60000)))
         throw new HttpError(429, "Please wait before changing more registry records.");
       if (kind === "providers") {
+        if ("api_adapter" in input || "api_base_url" in input) {
+          if (!("api_adapter" in input) || !("api_base_url" in input))
+            throw new HttpError(400, "Save the API format and base URL together in Model Registry.");
+          if (!(input.api_adapter === null && input.api_base_url === null)) {
+            const settings = validateProviderSettings({ adapter: input.api_adapter, baseUrl: input.api_base_url }, config.compatibleHosts);
+            input.api_adapter = settings.adapter;
+            input.api_base_url = settings.baseUrl;
+          }
+        }
         const provider = method === "POST"
           ? await repository.createProvider(token, user.id, input)
           : await repository.updateProvider(token, user.id, positiveId(recordId), input);

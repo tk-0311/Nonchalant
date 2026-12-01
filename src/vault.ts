@@ -22,6 +22,7 @@ export interface ProviderStatus {
   last4: string;
   updatedAt: string | null;
   source: "saved";
+  needsKeyUpdate?: boolean;
 }
 export interface SavedProviderRecord extends ProviderStatus {
   envelope: string;
@@ -30,7 +31,7 @@ export interface Vault {
   isAdmin(token: string, userId: string): Promise<boolean>;
   save(
     provider: RegistryProvider,
-    input: ProviderConnectionInput,
+    input: { apiKey?: unknown },
     token: string,
   ): Promise<ProviderStatus>;
   resolve(provider: RegistryProvider, token: string): Promise<ProviderConnection>;
@@ -52,20 +53,19 @@ const ADAPTERS = new Set<ProviderAdapter>([
 export function isAdapter(value: unknown): value is ProviderAdapter {
   return typeof value === "string" && ADAPTERS.has(value as ProviderAdapter);
 }
-export function validateProviderConnection(
-  input: ProviderConnectionInput,
+export function validateProviderSettings(
+  input: Pick<ProviderConnectionInput, "adapter" | "baseUrl">,
   allowedHosts: readonly string[] = [],
-): ProviderConnection & { baseUrl: string | null } {
+): { adapter: ProviderAdapter; baseUrl: string | null } {
   if (!isAdapter(input.adapter))
     throw new HttpError(400, "Choose a supported provider adapter.");
-  const apiKey = String(input.apiKey || "").trim();
-  if (apiKey.length < 8 || apiKey.length > 4096 || /[^\x21-\x7e]/.test(apiKey))
-    throw new HttpError(400, "Enter a valid provider API key without spaces.");
   let baseUrl = null;
   if (input.adapter === "openai_compatible") {
+    if (typeof input.baseUrl !== "string" || input.baseUrl.length > 500)
+      throw new HttpError(400, "Enter a valid compatible API base URL of up to 500 characters.");
     let url;
     try {
-      url = new URL(input.baseUrl as string);
+      url = new URL(input.baseUrl);
     } catch {
       throw new HttpError(400, "Enter a valid compatible API base URL.");
     }
@@ -87,12 +87,28 @@ export function validateProviderConnection(
       );
     }
     baseUrl = validateCompatibleBaseUrl(url.href, allowedHosts);
-  } else if (input.baseUrl)
+  } else if (input.baseUrl !== undefined && input.baseUrl !== null)
     throw new HttpError(
       400,
       "Built-in adapters use their official provider endpoint.",
     );
-  return { adapter: input.adapter, apiKey, baseUrl };
+  return { adapter: input.adapter, baseUrl };
+}
+
+export function validateProviderConnection(
+  input: ProviderConnectionInput,
+  allowedHosts: readonly string[] = [],
+): ProviderConnection & { baseUrl: string | null } {
+  const settings = validateProviderSettings(input, allowedHosts);
+  const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  if (apiKey.length < 8 || apiKey.length > 4096 || /[^\x21-\x7e]/.test(apiKey))
+    throw new HttpError(400, "Enter a valid provider API key without spaces.");
+  return { ...settings, apiKey };
+}
+
+function settingsMatch(provider: RegistryProvider, record: SavedProviderRecord): boolean {
+  return provider.api_adapter === record.adapter &&
+    (provider.api_base_url ?? null) === record.baseUrl;
 }
 
 export class ProviderVault implements Vault {
@@ -116,12 +132,16 @@ export class ProviderVault implements Vault {
   }
   async save(
     provider: RegistryProvider,
-    input: ProviderConnectionInput,
+    input: { apiKey?: unknown },
     token: string,
   ): Promise<ProviderStatus> {
     const id = positiveId(provider.id);
+    if (Object.keys(input).some((key) => key !== "apiKey"))
+      throw new HttpError(400, "Edit the provider API settings in Model Registry.");
+    if (!provider.api_adapter)
+      throw new HttpError(409, "Choose an API format for this provider in Model Registry before saving its key.");
     const values = validateProviderConnection(
-      input,
+      { adapter: provider.api_adapter, baseUrl: provider.api_base_url, apiKey: input.apiKey },
       this.config.compatibleHosts,
     );
     const record: ProviderStatus = {
@@ -144,6 +164,8 @@ export class ProviderVault implements Vault {
   async resolve(provider: RegistryProvider, token: string): Promise<ProviderConnection> {
     const record = await this.credentials.get(positiveId(provider.id), token);
     if (record) {
+      if (!settingsMatch(provider, record))
+        throw new HttpError(409, "The provider API settings changed. Update its API key in Connections before running a model.");
       const { apiKey } = this.cipher.open<{ apiKey: string }>(
         record.envelope,
         this.context(provider.id, record.adapter, record.baseUrl),
@@ -156,7 +178,7 @@ export class ProviderVault implements Vault {
     const record = await this.credentials.get(positiveId(provider.id), token);
     if (record) {
       const { envelope, ...safe } = record;
-      return safe;
+      return { ...safe, needsKeyUpdate: !settingsMatch(provider, record) };
     }
     return null;
   }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { PROVIDER_ADAPTERS, validateCompatibleBaseUrl } from "./providers";
 import type {
   CaptionFlavor,
   CaptionPlan,
@@ -6,6 +7,7 @@ import type {
   CaptionPlanTask,
   CaptionRepository,
   ImageSource,
+  ProviderAdapter,
   RegistryModel,
   RegistryModelInput,
   RegistryProvider,
@@ -88,7 +90,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_SIZE = 500;
 const MAX_ROWS = 10000;
-const PROVIDER_FIELDS = "id,name";
+const PROVIDER_FIELDS = "id,name,api_adapter,api_base_url";
 const MODEL_FIELDS =
   "id,name,provider_model_id,llm_provider_id,is_temperature_supported";
 const IMAGE_FIELDS =
@@ -204,8 +206,30 @@ function registryText(value: unknown, label: string, maximum: number): string {
 }
 
 function providerInput(value: unknown): RegistryProviderInput {
-  const input = registryInput(value, ["name"]);
-  return { name: registryText(input.name, "Provider name", 160) };
+  const input = registryInput(value, ["name", "api_adapter", "api_base_url"]);
+  const result: RegistryProviderInput = { name: registryText(input.name, "Provider name", 160) };
+  if (!("api_adapter" in input) && !("api_base_url" in input)) return result;
+  if (!("api_adapter" in input) || !("api_base_url" in input))
+    throw new RepositoryError("Provide the API format and base URL together.");
+  const { api_adapter: adapter, api_base_url: baseUrl } = input;
+  if (adapter === null && baseUrl === null)
+    return { ...result, api_adapter: null, api_base_url: null };
+  if (typeof adapter !== "string" || !(PROVIDER_ADAPTERS as readonly string[]).includes(adapter))
+    throw new RepositoryError("Choose a supported API format.");
+  if (adapter !== "openai_compatible") {
+    if (baseUrl !== null) throw new RepositoryError("Built-in API formats use their official provider endpoint.");
+    return { ...result, api_adapter: adapter as ProviderAdapter, api_base_url: null };
+  }
+  if (typeof baseUrl !== "string" || !baseUrl.trim() || baseUrl.trim().length > 500)
+    throw new RepositoryError("Enter a valid HTTPS API base URL of up to 500 characters.");
+  let normalized: string;
+  try {
+    // The request boundary separately enforces the operator's hostname allowlist.
+    normalized = validateCompatibleBaseUrl(baseUrl.trim(), [new URL(baseUrl.trim()).hostname]);
+  } catch {
+    throw new RepositoryError("Enter a valid HTTPS API base URL.");
+  }
+  return { ...result, api_adapter: adapter, api_base_url: normalized };
 }
 
 function modelInput(value: unknown): RegistryModelInput {
@@ -516,7 +540,16 @@ export class SupabaseRepository implements CaptionRepository {
       },
     });
     const row = savedRegistryRow(result, "provider", id);
-    return { id: row.id as number, name: row.name as string };
+    let metadata: RegistryProviderInput;
+    try {
+      metadata = providerInput({ name: row.name, api_adapter: row.api_adapter, api_base_url: row.api_base_url });
+    } catch {
+      throw new RepositoryError("The registry returned an invalid save response.", 502);
+    }
+    if (("api_adapter" in payload) &&
+      (metadata.api_adapter !== payload.api_adapter || metadata.api_base_url !== payload.api_base_url))
+      throw new RepositoryError("The registry did not confirm the provider API settings. Refresh before trying again.", 502);
+    return { id: row.id as number, ...metadata };
   }
 
   async createModel(token: string, userId: string, input: unknown): Promise<RegistryModel> {

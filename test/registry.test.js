@@ -11,7 +11,7 @@ const modelInput = {
   llm_provider_id: 2,
   is_temperature_supported: true,
 };
-const provider = { id: 2, name: "OpenAI" };
+const provider = { id: 2, name: "OpenAI", api_adapter: "openai", api_base_url: null };
 const model = {
   id: 4,
   name: "Caption model",
@@ -56,7 +56,7 @@ test("registry creates use the caller JWT and verified audit IDs, returning only
   }
   assert.equal(calls[0].url.pathname, "/rest/v1/llm_providers");
   assert.equal(calls[0].body.name, "OpenAI");
-  assert.equal(calls[0].url.searchParams.get("select"), "id,name");
+  assert.equal(calls[0].url.searchParams.get("select"), "id,name,api_adapter,api_base_url");
   assert.equal(calls[1].body.name, "Caption model");
   assert.equal(calls[1].body.provider_model_id, "exact-model-v1");
   assert.equal(calls[1].body.is_temperature_supported, true);
@@ -79,12 +79,42 @@ test("registry updates filter a single record and preserve creation audit fields
     assert.ok(!("modified_datetime_utc" in call.body));
     assert.ok(!("id" in call.body));
   }
+  assert.ok(!("api_adapter" in calls[0].body));
+  assert.ok(!("api_base_url" in calls[0].body));
+});
+
+test("provider API settings are validated, normalized and confirmed as registry metadata", async () => {
+  const configured = { ...provider, name: "Groq", api_adapter: "openai_compatible", api_base_url: "https://api.groq.com/openai/v1" };
+  const { repo, calls } = fixture(() => [{ ...configured, envelope: "must-not-return" }]);
+  assert.deepEqual(await repo.updateProvider(TOKEN, USER, 2, {
+    name: " Groq ", api_adapter: "openai_compatible", api_base_url: " HTTPS://api.groq.com/openai/v1/ ",
+  }), configured);
+  assert.equal(calls[0].body.api_adapter, "openai_compatible");
+  assert.equal(calls[0].body.api_base_url, configured.api_base_url);
+  const unset = fixture(() => [{ ...provider, api_adapter: null, api_base_url: null }]);
+  assert.deepEqual(await unset.repo.updateProvider(TOKEN, USER, 2, {
+    name: "OpenAI", api_adapter: null, api_base_url: null,
+  }), { ...provider, api_adapter: null, api_base_url: null });
+  const mismatch = fixture(() => [provider]);
+  await assert.rejects(mismatch.repo.updateProvider(TOKEN, USER, 2, {
+    name: "Groq", api_adapter: "openai_compatible", api_base_url: configured.api_base_url,
+  }), (error) => error.status === 502 && /did not confirm/.test(error.message));
 });
 
 test("invalid registry fields, audit spoofing, IDs and unauthenticated requests never reach Supabase", async () => {
   const { repo, calls } = fixture();
   for (const input of [null, [], "OpenAI", {}, { name: "" }, { name: 7 }, { name: "x".repeat(161) }, { name: "Provider", apiKey: "private-key" }, { name: "Provider", created_by_user_id: USER }])
     await assert.rejects(repo.createProvider(TOKEN, USER, input), (error) => error.status === 400);
+  for (const input of [
+    { api_adapter: "openai" }, { api_base_url: null },
+    { api_adapter: "unknown", api_base_url: null },
+    { api_adapter: null, api_base_url: "https://api.groq.com/openai/v1" },
+    { api_adapter: "openai", api_base_url: "https://api.groq.com/openai/v1" },
+    { api_adapter: "openai_compatible", api_base_url: null },
+    { api_adapter: "openai_compatible", api_base_url: "http://api.groq.com/openai/v1" },
+    { api_adapter: "openai_compatible", api_base_url: "https://user:secret@api.groq.com/openai/v1" },
+    { api_adapter: "openai_compatible", api_base_url: "x".repeat(501) },
+  ]) await assert.rejects(repo.createProvider(TOKEN, USER, { name: "Provider", ...input }), (error) => error.status === 400);
   for (const input of [
     {}, { ...modelInput, name: " " }, { ...modelInput, provider_model_id: " " },
     { ...modelInput, provider_model_id: "x".repeat(301) },
@@ -94,6 +124,7 @@ test("invalid registry fields, audit spoofing, IDs and unauthenticated requests 
     { ...modelInput, is_temperature_supported: "true" },
     { ...modelInput, is_temperature_supported: undefined },
     { ...modelInput, modified_by_user_id: USER },
+    { ...modelInput, api_adapter: "openai", api_base_url: null },
   ]) await assert.rejects(repo.createModel(TOKEN, USER, input), (error) => error.status === 400);
   for (const id of [-1, 0, 1.5, "1.or.id.gt.0", Number.MAX_SAFE_INTEGER + 1]) {
     await assert.rejects(repo.updateProvider(TOKEN, USER, id, { name: "Provider" }), (error) => error.status === 400);
@@ -138,6 +169,14 @@ test("empty and inconsistent save responses cannot be confirmed as successful mu
   }
   const malformed = fixture(() => [{ ...model, is_temperature_supported: "true" }]);
   await assert.rejects(malformed.repo.updateModel(TOKEN, USER, 4, modelInput), (error) => error.status === 502);
+  for (const row of [
+    { id: 2, name: "Missing metadata" },
+    { ...provider, api_adapter: "unknown" },
+    { ...provider, api_base_url: "https://api.groq.com/openai/v1" },
+  ]) {
+    const malformedProvider = fixture(() => [row]);
+    await assert.rejects(malformedProvider.repo.updateProvider(TOKEN, USER, 2, { name: "Provider" }), (error) => error.status === 502);
+  }
 });
 
 test("registry-specific error mapping leaves existing caption request behavior unchanged", async () => {

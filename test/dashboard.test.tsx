@@ -31,6 +31,8 @@ const providers: Provider[] = [
   {
     id: 1,
     name: "<script>private attack</script>",
+    api_adapter: "openai",
+    api_base_url: null,
     connection: { adapter: "openai", hasKey: true, last4: "abcd" },
   },
 ];
@@ -174,7 +176,7 @@ test("provider connection rendering escapes names and offers an empty password i
   assert.match(html, /Save connection/);
 });
 
-test("connection formats follow recognized providers while preserving saved settings", () => {
+test("registry format defaults recognize names without overriding saved registry settings", () => {
   const provider = (name: string): Provider => ({ id: 1, name, connection: null });
   assert.equal(defaultAdapterForProvider(provider("OpenAI")), "openai");
   assert.equal(defaultAdapterForProvider(provider("Anthropic")), "anthropic");
@@ -184,8 +186,27 @@ test("connection formats follow recognized providers while preserving saved sett
   assert.equal(defaultAdapterForProvider(undefined), "");
   assert.equal(defaultAdapterForProvider({
     ...provider("OpenAI"),
-    connection: { adapter: "openai_compatible", baseUrl: "https://example.test/v1", hasKey: true },
+    api_adapter: "openai_compatible",
+    api_base_url: "https://example.test/v1",
+    connection: { adapter: "openai", hasKey: true },
   }), "openai_compatible");
+  assert.equal(defaultAdapterForProvider({ ...provider("OpenAI"), api_adapter: null }), "");
+});
+
+test("Connections updates credentials while API settings are managed in Model Registry", () => {
+  const html = renderToStaticMarkup(<Connections providers={[{
+    id: 1, name: "Groq", api_adapter: "openai_compatible", api_base_url: "https://api.groq.com/openai/v1",
+    connection: { adapter: "openai_compatible", hasKey: true, needsKeyUpdate: true, last4: "ABCD" },
+  }]} busy={false} onSave={async () => {}} onRegistry={() => {}} />);
+  assert.equal((html.match(/<select\b/g) || []).length, 1);
+  assert.ok(!html.includes('id="adapter"'));
+  assert.ok(!html.includes('type="url"'));
+  assert.match(html, /API settings are managed in/);
+  assert.match(html, /type="button"[^>]*>Model Registry</);
+  assert.match(html, /OpenAI-compatible Chat Completions/);
+  assert.match(html, /https:\/\/api\.groq\.com\/openai\/v1/);
+  assert.match(html, /Key update needed/);
+  assert.match(html, /id="api-key"[^>]*type="password"/);
 });
 
 test("playground remains disabled until a model and configured connection are selected", () => {
