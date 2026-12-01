@@ -3,6 +3,8 @@ import type { FormEvent, RefObject } from "react";
 import {
   ADAPTERS,
   TERMINAL,
+  configurationErrorText,
+  configurationSettingNames,
   isCancelled,
   outputText,
   pretty,
@@ -18,6 +20,7 @@ import type {
   KeyInput,
   Model,
   Provider,
+  PublicConfig,
 } from "./types";
 
 export function InlineError({ text }: { text: string }) {
@@ -33,12 +36,27 @@ export function StatusPill({ status }: { status: JobStatus }) {
 }
 
 export function ConfigurationView({
-  unreachable,
+  unreachable = false,
+  error = "",
+  mode = "local",
+  missingSettings,
+  invalidSettings,
   onRetry,
 }: {
-  unreachable: boolean;
+  unreachable?: boolean;
+  error?: string;
+  mode?: PublicConfig["mode"];
+  missingSettings?: string[];
+  invalidSettings?: string[];
   onRetry: () => void;
 }) {
+  const message = configurationErrorText(error);
+  const missing = configurationSettingNames(
+    missingSettings === undefined && invalidSettings === undefined && !unreachable && !message
+      ? ["SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY"]
+      : missingSettings,
+  );
+  const invalid = configurationSettingNames(invalidSettings);
   return (
     <section className="setup-view">
       <div className="setup-icon" aria-hidden="true">
@@ -47,25 +65,41 @@ export function ConfigurationView({
       <span className="eyebrow">A QUICK SETUP</span>
       <h1>Connect your workspace.</h1>
       <p>
-        {unreachable ? (
-          "The backend could not be reached. Start Nonchalant, then check the configuration again."
+        {message || (unreachable
+          ? "The configuration request could not reach the server."
+          : "Complete the workspace settings below before signing in.")}
+      </p>
+      <p>
+        {mode === "vercel" ? (
+          "Add or correct these settings in the project's Vercel environment settings, then redeploy and check configuration again."
         ) : (
           <>
-            Add your Chucklesome Supabase project settings to the backend’s{" "}
-            <code>.env.local</code> file, then restart the app.
+            Add or correct the settings in <code>.env.local</code>, then restart
+            Nonchalant and check configuration again.
           </>
         )}
       </p>
-      <div className="code-card">
-        <code>
-          SUPABASE_URL
-          <br />
-          SUPABASE_PUBLISHABLE_KEY
-        </code>
-      </div>
+      {missing.length > 0 && (
+        <>
+          <p className="muted">Missing settings</p>
+          <div className="code-card"><code>{missing.map((name, index) => (
+            <span key={name}>{index > 0 && <br />}{name}</span>
+          ))}</code></div>
+        </>
+      )}
+      {invalid.length > 0 && (
+        <>
+          <p className="muted">Invalid settings</p>
+          <div className="code-card"><code>{invalid.map((name, index) => (
+            <span key={name}>{index > 0 && <br />}{name}</span>
+          ))}</code></div>
+        </>
+      )}
       <p className="muted">
-        Use the project URL and public client key. Provider API keys are added
-        after you sign in.
+        {[...missing, ...invalid].some((name) =>
+          name === "SUPABASE_URL" || name === "SUPABASE_PUBLISHABLE_KEY",
+        ) && "Use the project URL and public client key. "}
+        Provider API keys are added after you sign in.
       </p>
       <button className="button primary" type="button" onClick={onRetry}>
         Check configuration

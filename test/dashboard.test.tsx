@@ -6,12 +6,17 @@ import App from "../client/App";
 import {
   AccessView,
   AuthView,
+  ConfigurationView,
   Connections,
   JobResult,
   Jobs,
   Playground,
 } from "../client/components";
 import type { Identity, JobDetail, Model, Provider } from "../client/types";
+import {
+  configurationErrorText,
+  parsePublicConfig,
+} from "../client/types";
 
 const identity: Identity = {
   user: {
@@ -66,6 +71,75 @@ test("the Next.js client dashboard renders its initial shell without browser glo
   const html = renderToStaticMarkup(<App />);
   assert.match(html, /Nonchalant/);
   assert.ok(!html.includes("undefined"));
+});
+
+test("hosted setup shows actual missing and invalid settings with Vercel guidance", () => {
+  const html = renderToStaticMarkup(<ConfigurationView
+    mode="vercel"
+    missingSettings={["NONCHALANT_ENCRYPTION_KEY"]}
+    invalidSettings={["SUPABASE_URL"]}
+    onRetry={() => {}}
+  />);
+  assert.match(html, /Missing settings/);
+  assert.match(html, /NONCHALANT_ENCRYPTION_KEY/);
+  assert.match(html, /Invalid settings/);
+  assert.match(html, /SUPABASE_URL/);
+  assert.match(html, /Vercel environment settings/);
+  assert.match(html, /redeploy/);
+  assert.ok(!html.includes("SUPABASE_PUBLISHABLE_KEY"));
+  assert.ok(!html.includes("UPSTASH_REDIS"));
+  assert.ok(!html.includes(".env.local"));
+});
+
+test("local setup retains default Supabase names and restart guidance", () => {
+  const html = renderToStaticMarkup(<ConfigurationView onRetry={() => {}} />);
+  assert.match(html, /SUPABASE_URL/);
+  assert.match(html, /SUPABASE_PUBLISHABLE_KEY/);
+  assert.match(html, /\.env\.local/);
+  assert.match(html, /restart/);
+  assert.ok(!html.includes("Vercel"));
+  assert.ok(!html.includes("UPSTASH_REDIS"));
+});
+
+test("configuration errors retain safe server text instead of reporting a network failure", () => {
+  const detail = configurationErrorText({ error: "Nonchalant needs its encryption setting." });
+  const html = renderToStaticMarkup(<ConfigurationView
+    mode="vercel" error={detail} missingSettings={[]} invalidSettings={[]}
+    onRetry={() => {}}
+  />);
+  assert.match(html, /Nonchalant needs its encryption setting\./);
+  assert.ok(!html.includes("could not reach"));
+  assert.ok(!html.includes("Start Nonchalant"));
+  const network = renderToStaticMarkup(<ConfigurationView unreachable onRetry={() => {}} />);
+  assert.match(network, /configuration request could not reach the server/);
+  assert.ok(!network.includes("SUPABASE_URL"));
+});
+
+test("configuration diagnostics accept legacy responses and discard values masquerading as setting names", () => {
+  const legacy = {
+    configured: true,
+    supabaseUrl: "https://example.supabase.co",
+    supabasePublishableKey: "sb_publishable_test",
+    mode: "local",
+  };
+  assert.deepEqual(parsePublicConfig(legacy), legacy);
+  const settings = parsePublicConfig({
+    ...legacy,
+    mode: "vercel",
+    backendReady: false,
+    storage: "supabase",
+    missingSettings: ["NONCHALANT_ENCRYPTION_KEY", "NONCHALANT_ENCRYPTION_KEY", { value: "private-value" }, "API_KEY=private-value"],
+    invalidSettings: ["SUPABASE_URL", 42],
+    unrelated: { private: "private-value" },
+  });
+  assert.equal(settings.backendReady, false);
+  assert.equal(settings.storage, "supabase");
+  assert.deepEqual(settings.missingSettings, ["NONCHALANT_ENCRYPTION_KEY"]);
+  assert.deepEqual(settings.invalidSettings, ["SUPABASE_URL"]);
+  assert.ok(!JSON.stringify(settings).includes("private-value"));
+  assert.equal(configurationErrorText({ error: { value: "private-value" } }), "");
+  assert.equal(configurationErrorText("x".repeat(1000)).length, 600);
+  assert.throws(() => parsePublicConfig({ configured: true }), /unexpected configuration response/);
 });
 
 test("React sign-in and admin setup retain usable forms and account identification", () => {

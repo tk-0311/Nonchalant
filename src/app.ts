@@ -103,7 +103,7 @@ function isSecretEqual(
   return aa.length > 0 && aa.length === bb.length && timingSafeEqual(aa, bb);
 }
 
-function requestOrigin(request: Request): string {
+export function requestOrigin(request: Request): string {
   const url = new URL(request.url);
   // Next may use localhost internally even when the browser uses 127.0.0.1.
   const host = request.headers.get("host");
@@ -194,7 +194,7 @@ export async function createApp(
         name: "Nonchalant",
         status: "ok",
         configured: config.configured,
-        storage: config.redisUrl ? "redis" : "sqlite",
+        storage: config.storageBackend,
         providerStorage: "supabase",
       });
     if (method === "GET" && pathname === "/config")

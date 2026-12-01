@@ -17,6 +17,57 @@ export interface PublicConfig {
   supabasePublishableKey: string;
   configured: boolean;
   mode: "local" | "vercel";
+  backendReady?: boolean;
+  missingSettings?: string[];
+  invalidSettings?: string[];
+  storage?: "supabase" | "redis" | "sqlite";
+}
+
+export function configurationSettingNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((name): name is string =>
+    typeof name === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(name),
+  ))].slice(0, 24);
+}
+
+export function configurationErrorText(value: unknown): string {
+  if (value !== null && typeof value === "object") {
+    const data = value as Record<string, unknown>;
+    value = typeof data.error === "string" ? data.error : data.message;
+  }
+  return typeof value === "string"
+    ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim().slice(0, 600)
+    : "";
+}
+
+export function parsePublicConfig(
+  value: unknown,
+  fallbackMode: PublicConfig["mode"] = "local",
+): PublicConfig {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new Error("The server returned an unexpected configuration response.");
+  const data = value as Record<string, unknown>;
+  if (
+    typeof data.configured !== "boolean" ||
+    typeof data.supabaseUrl !== "string" ||
+    typeof data.supabasePublishableKey !== "string"
+  ) throw new Error("The server returned an unexpected configuration response.");
+  return {
+    configured: data.configured,
+    supabaseUrl: data.supabaseUrl,
+    supabasePublishableKey: data.supabasePublishableKey,
+    mode: data.mode === "local" || data.mode === "vercel" ? data.mode : fallbackMode,
+    ...(typeof data.backendReady === "boolean" ? { backendReady: data.backendReady } : {}),
+    ...(Array.isArray(data.missingSettings)
+      ? { missingSettings: configurationSettingNames(data.missingSettings) }
+      : {}),
+    ...(Array.isArray(data.invalidSettings)
+      ? { invalidSettings: configurationSettingNames(data.invalidSettings) }
+      : {}),
+    ...(data.storage === "supabase" || data.storage === "redis" || data.storage === "sqlite"
+      ? { storage: data.storage }
+      : {}),
+  };
 }
 
 export interface Identity {

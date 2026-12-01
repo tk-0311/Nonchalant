@@ -14,7 +14,14 @@ import {
   Jobs,
   Playground,
 } from "./components";
-import { TERMINAL, isCancelled, pretty, safeMessage } from "./types";
+import {
+  TERMINAL,
+  configurationErrorText,
+  isCancelled,
+  parsePublicConfig,
+  pretty,
+  safeMessage,
+} from "./types";
 import type {
   CatalogResponse,
   GenerationInput,
@@ -49,6 +56,7 @@ export default function App() {
   const [config, setConfig] = useState<PublicConfig | null>(null);
   const [configRevision, setConfigRevision] = useState(0);
   const [configUnreachable, setConfigUnreachable] = useState(false);
+  const [configError, setConfigError] = useState("");
   const [loading, setLoading] = useState(true);
   const [identity, setIdentityState] = useState<Identity | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -185,19 +193,39 @@ export default function App() {
     let unsubscribe: (() => void) | undefined;
     let activeClient: SupabaseClient | null = null;
     const controller = new AbortController();
+    const fallbackMode: PublicConfig["mode"] =
+      ["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname) ||
+      location.hostname.endsWith(".localhost") ? "local" : "vercel";
     setLoading(true);
     setConfigUnreachable(false);
+    setConfigError("");
     async function start() {
+      let receivedResponse = false;
       try {
         const response = await fetch("/config", {
           cache: "no-store",
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error();
-        const settings = (await response.json()) as PublicConfig;
+        receivedResponse = true;
+        const configPayload: unknown = await response.json().catch(() => null);
+        if (!response.ok) {
+          const detail = configurationErrorText(configPayload) ||
+            `The server could not provide its configuration (HTTP ${response.status}).`;
+          let diagnostics: PublicConfig | null = null;
+          try { diagnostics = parsePublicConfig(configPayload, fallbackMode); }
+          catch { /* Error-only responses do not contain public configuration. */ }
+          if (diagnostics) {
+            if (!active) return;
+            setConfig({ ...diagnostics, backendReady: false });
+            setConfigError(detail);
+            return;
+          }
+          throw new ApiError(detail, response.status);
+        }
+        const settings = parsePublicConfig(configPayload, fallbackMode);
         if (!active) return;
         setConfig(settings);
-        if (!settings.configured) return;
+        if (!settings.configured || settings.backendReady === false) return;
         if (!settings.supabaseUrl || !settings.supabasePublishableKey)
           throw new Error("Supabase connection settings are incomplete.");
         activeClient = createClient(
@@ -235,11 +263,15 @@ export default function App() {
         if (!active || isCancelled(failure)) return;
         setConfig({
           configured: false,
-          mode: "local",
+          backendReady: false,
+          mode: fallbackMode,
           supabaseUrl: "",
           supabasePublishableKey: "",
         });
-        setConfigUnreachable(true);
+        setConfigUnreachable(!receivedResponse);
+        setConfigError(receivedResponse
+          ? configurationErrorText(safeMessage(failure)) || "The server configuration is unavailable."
+          : "The configuration request could not reach Nonchalant. Check your connection and try again.");
       } finally {
         if (active) setLoading(false);
       }
@@ -598,9 +630,13 @@ export default function App() {
               <span className="loading-line" />
               Connecting to your backend…
             </div>
-          ) : !config?.configured ? (
+          ) : !config?.configured || config.backendReady === false ? (
             <ConfigurationView
               unreachable={configUnreachable}
+              error={configError}
+              mode={config?.mode}
+              missingSettings={config?.missingSettings}
+              invalidSettings={config?.invalidSettings}
               onRetry={() => setConfigRevision((value) => value + 1)}
             />
           ) : !identity ? (

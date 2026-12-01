@@ -522,11 +522,11 @@ test("API key rotation returns masked status and revoked superadmins cannot repl
 });
 
 test("production configuration rejects ephemeral storage and privileged Supabase keys", () => {
-  assert.throws(() => loadConfig({ VERCEL: "1" }), /durable Upstash Redis/);
+  assert.throws(() => loadConfig({ VERCEL: "1" }), /SUPABASE_SECRET_KEY/);
   const token = `head.${Buffer.from('{"role":"service_role"}').toString("base64url")}.signature`;
   assert.throws(
     () => loadConfig({ SUPABASE_PUBLISHABLE_KEY: token }),
-    /never a secret/,
+    /SUPABASE_PUBLISHABLE_KEY/,
   );
 });
 

@@ -2,6 +2,7 @@ import { mkdirSync, chmodSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { HttpError } from "./errors";
+import { SupabaseStore } from "./supabase-store";
 import type { DatabaseSync } from "node:sqlite";
 import type { NonchalantConfig } from "./config";
 
@@ -291,10 +292,16 @@ export class RedisStore implements Storage {
 export async function createStore(
   config: Pick<
     NonchalantConfig,
-    "redisUrl" | "redisToken" | "supabaseUrl" | "vercel" | "dataDir"
+    "storageBackend" | "storageKey" | "redisUrl" | "redisToken" | "supabaseUrl" | "vercel" | "dataDir"
   >,
 ): Promise<Storage> {
-  if (config.redisUrl && config.redisToken)
+  if (config.storageBackend === "supabase")
+    return new SupabaseStore({
+      url: config.supabaseUrl,
+      secretKey: config.storageKey,
+      namespace: new URL(config.supabaseUrl).hostname,
+    });
+  if (config.storageBackend === "redis" && config.redisUrl && config.redisToken)
     return new RedisStore({
       url: config.redisUrl,
       token: config.redisToken,
@@ -302,7 +309,7 @@ export async function createStore(
     });
   if (config.vercel)
     throw new Error(
-      "Vercel requires durable Redis; local SQLite cannot persist across function invocations.",
+      "Vercel requires durable Supabase or Redis storage; local SQLite cannot persist across function invocations.",
     );
   return SqliteStore.open(config.dataDir);
 }

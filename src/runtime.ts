@@ -1,8 +1,8 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { after } from "next/server";
-import { createApp } from "./app";
-import { loadConfig } from "./config";
+import { createApp, requestOrigin } from "./app";
+import { ConfigurationError, loadConfig, publicConfiguration } from "./config";
 import { createStore } from "./store";
 import type { NonchalantApp, Schedule } from "./app";
 import type { Storage } from "./store";
@@ -38,7 +38,8 @@ async function initialize(): Promise<NonchalantApp> {
   const config = loadConfig();
   const storageKey = createHash("sha256")
     .update(JSON.stringify([
-      config.supabaseUrl, config.dataDir, config.redisUrl, config.redisToken,
+      config.supabaseUrl, config.dataDir, config.storageBackend, config.storageKey,
+      config.redisUrl, config.redisToken,
       config.vercel,
     ]))
     .digest("hex");
@@ -69,6 +70,21 @@ const schedule: Schedule = (promise) => {
 };
 
 export async function handleRequest(request: Request): Promise<Response> {
+  if (new URL(request.url).pathname === "/config" && ["GET", "OPTIONS"].includes(request.method)) {
+    const config = loadConfig(process.env, { validateRuntime: false });
+    const origin = request.headers.get("origin");
+    const allowed = !origin || origin === requestOrigin(request) || config.allowedOrigins.includes(origin);
+    const response = !allowed
+      ? Response.json({ error: "This application origin is not allowed." }, { status: 403 })
+      : request.method === "OPTIONS" ? new Response(null, { status: 204 }) : Response.json(publicConfiguration());
+    response.headers.set("Cache-Control", "no-store");
+    if (origin && allowed) {
+      response.headers.set("Access-Control-Allow-Origin", origin);
+      response.headers.set("Vary", "Origin");
+      response.headers.set("Access-Control-Allow-Methods", "GET,OPTIONS");
+    }
+    return response;
+  }
   try {
     const app = await getService();
     const response = await app.handle(request, { schedule });
@@ -79,9 +95,11 @@ export async function handleRequest(request: Request): Promise<Response> {
       await Promise.allSettled(running);
     });
     return response;
-  } catch {
+  } catch (error) {
     return Response.json(
-      { error: "Nonchalant could not start. Check the Supabase, encryption and storage settings. Restart the server after changing storage settings." },
+      error instanceof ConfigurationError
+        ? { error: error.message, missingSettings: error.missingSettings, invalidSettings: error.invalidSettings }
+        : { error: "Nonchalant could not start. Check the Supabase, encryption and storage settings. Restart the server after changing storage settings." },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
